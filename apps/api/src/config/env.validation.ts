@@ -30,17 +30,18 @@ const envSchema = z
     DATABASE_URL: optionalNonEmptyString,
     DIRECT_URL: optionalNonEmptyString,
     SUPABASE_URL: optionalUrlString,
-    SUPABASE_ANON_KEY: optionalNonEmptyString,
-    SUPABASE_SERVICE_ROLE_KEY: optionalNonEmptyString,
-    SUPABASE_JWT_SECRET: optionalNonEmptyString,
+    SUPABASE_PUBLISHABLE_KEY: optionalNonEmptyString,
+    SUPABASE_SECRET_KEY: optionalNonEmptyString,
+    SUPABASE_JWKS_URL: optionalUrlString,
+    SUPABASE_JWKS: optionalNonEmptyString,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production') {
       const requiredInProd: Array<keyof typeof env> = [
         'DATABASE_URL',
         'SUPABASE_URL',
-        'SUPABASE_ANON_KEY',
-        'SUPABASE_SERVICE_ROLE_KEY',
+        'SUPABASE_PUBLISHABLE_KEY',
+        'SUPABASE_SECRET_KEY',
       ];
       for (const key of requiredInProd) {
         if (!env[key]) {
@@ -50,6 +51,13 @@ const envSchema = z
             message: `${key} is required when NODE_ENV=production`,
           });
         }
+      }
+      if (!env.SUPABASE_JWKS_URL && !env.SUPABASE_JWKS) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SUPABASE_JWKS_URL'],
+          message: 'SUPABASE_JWKS_URL or SUPABASE_JWKS is required when NODE_ENV=production',
+        });
       }
     }
   });
