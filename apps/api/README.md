@@ -18,9 +18,12 @@ NestJS modular monolith backend for StoreSide.
    pnpm start:dev
    ```
 
-## Conventions (Module 0)
+## Conventions (Module 0 & Module 1)
 
 - **Base path:** `/api/v1`
+- **Database & Migrations:**
+  - Canonical SQL migrations and RLS policies live in `supabase/migrations/`.
+  - `apps/api/prisma/schema.prisma` mirrors the SQL schema for typed backend access (`pnpm prisma:validate`, `pnpm prisma:generate`). Never run `prisma migrate` against the Supabase database.
 - **Health endpoints:**
   - `GET /api/v1/health` (liveness)
   - `GET /api/v1/health/ready` (readiness)

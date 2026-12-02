@@ -5,6 +5,7 @@ export const DATABASE_READINESS_CHECKER = Symbol('DATABASE_READINESS_CHECKER');
 export type DatabaseCheckStatus = 'up' | 'down' | 'not_configured';
 
 export interface DatabaseReadinessChecker {
+  isConfigured?: () => boolean;
   ping(): Promise<boolean>;
 }
 
@@ -45,7 +46,7 @@ export class HealthService {
   async getReadiness(): Promise<ReadinessReport> {
     let database: DatabaseCheckStatus = 'not_configured';
 
-    if (this.dbChecker) {
+    if (this.dbChecker && (this.dbChecker.isConfigured?.() ?? true)) {
       try {
         const healthy = await this.dbChecker.ping();
         database = healthy ? 'up' : 'down';

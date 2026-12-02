@@ -1,0 +1,167 @@
+import { ConfigService } from '@nestjs/config';
+import { readdirSync, readFileSync } from 'fs';
+import { join, resolve } from 'path';
+import { describe, expect, it } from 'vitest';
+import { validateEnv, ValidatedEnv } from '../src/config/env.validation';
+import { PrismaService } from '../src/database/prisma.service';
+
+const REPO_ROOT = resolve(__dirname, '../../..');
+const MIGRATIONS_DIR = join(REPO_ROOT, 'supabase', 'migrations');
+const SEED_PATH = join(REPO_ROOT, 'supabase', 'seed.sql');
+const PRISMA_SCHEMA_PATH = join(REPO_ROOT, 'apps', 'api', 'prisma', 'schema.prisma');
+
+function readAllMigrations(): Array<{ file: string; sql: string }> {
+  const files = readdirSync(MIGRATIONS_DIR)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+  return files.map((file) => ({
+    file,
+    sql: readFileSync(join(MIGRATIONS_DIR, file), 'utf8'),
+  }));
+}
+
+function stripSqlComments(sql: string): string {
+  return sql.replace(/--.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
+  const migrations = readAllMigrations();
+  const combinedSql = migrations.map((m) => m.sql).join('\n');
+  const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8');
+  const seedSql = readFileSync(SEED_PATH, 'utf8');
+
+  it('has all 10 ordered SQL migration files', () => {
+    expect(migrations.length).toBe(10);
+    expect(migrations.map((m) => m.file)).toEqual([
+      '202612020001_extensions_and_enums.sql',
+      '202612020002_identity_and_tenancy.sql',
+      '202612020003_catalog_and_media.sql',
+      '202612020004_inventory.sql',
+      '202612020005_customers_and_carts.sql',
+      '202612020006_checkout_and_orders.sql',
+      '202612020007_payments_and_shipments.sql',
+      '202612020008_coupons_and_subscriptions.sql',
+      '202612020009_audit_notifications_and_outbox.sql',
+      '202612020010_rls_policies_and_helpers.sql',
+    ]);
+  });
+
+  it('has balanced parentheses, dollar-quoted blocks, and no banned SQL patterns', () => {
+    for (const { file, sql } of [...migrations, { file: 'seed.sql', sql: seedSql }]) {
+      const stripped = stripSqlComments(sql);
+      const dollarTags = stripped.match(/\$\$/g) ?? [];
+      expect(dollarTags.length % 2, `Unbalanced $$ block in ${file}`).toBe(0);
+
+      let depth = 0;
+      let inSingleQuote = false;
+      for (let i = 0; i < stripped.length; i += 1) {
+        const ch = stripped[i];
+        if (ch === "'" && stripped[i + 1] !== "'") {
+          inSingleQuote = !inSingleQuote;
+        } else if (ch === "'" && stripped[i + 1] === "'") {
+          i += 1;
+        } else if (!inSingleQuote) {
+          if (ch === '(') depth += 1;
+          if (ch === ')') depth -= 1;
+          expect(depth, `Negative paren depth in ${file}`).toBeGreaterThanOrEqual(0);
+        }
+      }
+      expect(inSingleQuote, `Unclosed string literal in ${file}`).toBe(false);
+      expect(depth, `Unclosed parenthesis in ${file}`).toBe(0);
+    }
+
+    expect(combinedSql.toLowerCase()).not.toContain('auth.role(');
+    expect(combinedSql.toLowerCase()).not.toContain('add constraint if not exists');
+  });
+
+  it('orders migrations so every foreign key references an already-created table', () => {
+    const createdTables = new Set<string>(['auth.users']);
+
+    for (const { file, sql } of migrations) {
+      const stripped = stripSqlComments(sql);
+      const tableCreations = [...stripped.matchAll(/create table (public\.[a-z0-9_]+)\s*\(/g)].map(
+        (m) => m[1]!,
+      );
+      for (const tbl of tableCreations) {
+        createdTables.add(tbl);
+      }
+
+      const refs = [...stripped.matchAll(/references\s+((?:public|auth)\.[a-z0-9_]+)\s*\(/g)].map(
+        (m) => m[1]!,
+      );
+      for (const ref of refs) {
+        expect(
+          createdTables.has(ref),
+          `Migration ${file} references ${ref} before it is created`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('enables RLS on every public table and pairs UPDATE policies with WITH CHECK', () => {
+    const tableMatches = [...combinedSql.matchAll(/create table public\.([a-z0-9_]+)\s*\(/g)].map(
+      (m) => m[1]!,
+    );
+    const rlsMigration = migrations.find((m) => m.file.includes('rls_policies'))?.sql ?? '';
+    const rlsMatches = new Set(
+      [
+        ...rlsMigration.matchAll(/alter table public\.([a-z0-9_]+) enable row level security;/g),
+      ].map((m) => m[1]!),
+    );
+
+    expect(tableMatches.length).toBe(34);
+    for (const table of tableMatches) {
+      expect(rlsMatches.has(table), `Missing ENABLE ROW LEVEL SECURITY for public.${table}`).toBe(
+        true,
+      );
+    }
+
+    const updateOrAllPolicies = rlsMigration
+      .split(';')
+      .filter((stmt) => /create policy[\s\S]*for (update|all)\b/i.test(stmt));
+    expect(updateOrAllPolicies.length).toBeGreaterThan(10);
+    for (const policy of updateOrAllPolicies) {
+      expect(policy.toLowerCase()).toContain('with check');
+    }
+  });
+
+  it('synchronizes every SQL table and enum 1-to-1 with schema.prisma', () => {
+    const sqlTables = [...combinedSql.matchAll(/create table public\.([a-z0-9_]+)\s*\(/g)]
+      .map((m) => m[1]!)
+      .sort();
+    const prismaTables = [...prismaSchema.matchAll(/@@map\("([a-z0-9_]+)"\)/g)]
+      .map((m) => m[1])
+      .filter((name): name is string => Boolean(name));
+
+    const sqlEnums = [...combinedSql.matchAll(/create type public\.([a-z0-9_]+) as enum/g)]
+      .map((m) => m[1]!)
+      .sort();
+
+    const prismaModelMaps = prismaTables.filter((n) => !sqlEnums.includes(n)).sort();
+    const prismaEnumMaps = prismaTables.filter((n) => sqlEnums.includes(n)).sort();
+
+    expect(prismaModelMaps).toEqual(sqlTables);
+    expect(prismaEnumMaps).toEqual(sqlEnums);
+  });
+
+  it('keeps monetary columns at NUMERIC(12, 2)', () => {
+    const numericCols = [...combinedSql.matchAll(/\bnumeric\((\d+,\s*\d+)\)/g)].map((m) =>
+      m[1]?.replace(/\s+/g, ''),
+    );
+    expect(numericCols.length).toBeGreaterThan(15);
+    for (const precision of numericCols) {
+      expect(precision).toBe('12,2');
+    }
+  });
+
+  it('allows PrismaService to remain unconfigured safely when DATABASE_URL is absent', async () => {
+    const env = validateEnv({});
+    const configService = new ConfigService<ValidatedEnv, true>(env);
+    const prisma = new PrismaService(configService);
+
+    expect(prisma.isConfigured()).toBe(false);
+    await expect(prisma.onModuleInit()).resolves.toBeUndefined();
+    await expect(prisma.ping()).resolves.toBe(false);
+    await expect(prisma.onModuleDestroy()).resolves.toBeUndefined();
+  });
+});
