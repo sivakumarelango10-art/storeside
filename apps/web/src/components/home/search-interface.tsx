@@ -2,25 +2,30 @@
 
 import * as React from "react";
 import Image from "next/image";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ArrowRight, Search, SlidersHorizontal, X } from "lucide-react";
+import { CATALOG_PRODUCTS } from "@/data/catalog";
+import { POPULAR_SEARCH_TERMS, SEARCH_SCOPES } from "@/data/homepage";
 import {
-  FEATURED_PRODUCTS,
-  POPULAR_SEARCH_TERMS,
-  SEARCH_SCOPES,
-  type CategorySlug,
-} from "@/data/homepage";
+  buildProductsUrl,
+  DEFAULT_PRODUCT_FILTERS,
+  filterAndSortProducts,
+} from "@/lib/catalog";
 import { formatCurrencyFromCents } from "@/lib/format";
-import { useStorefrontPreview } from "@/components/home/storefront-preview-provider";
+import type { CategorySlug } from "@/types/catalog";
+import { useStorefront } from "@/components/providers/storefront-provider";
 import { Button } from "@/components/ui/button";
 
-/** Interactive storefront search bar with category scoping and instant static catalog preview. */
+/** Interactive storefront search bar connecting instant previews and catalog route navigation. */
 export function SearchInterface() {
+  const router = useRouter();
   const {
     selectedCategory,
     setSelectedCategory,
     searchQuery,
     setSearchQuery,
-  } = useStorefrontPreview();
+  } = useStorefront();
 
   const [isOpen, setIsOpen] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement>(null);
@@ -47,35 +52,33 @@ export function SearchInterface() {
     };
   }, []);
 
-  const instantMatches = React.useMemo(() => {
-    const normalized = searchQuery.trim().toLowerCase();
-    return FEATURED_PRODUCTS.filter((product) => {
-      const matchesScope =
-        selectedCategory === "all" || product.category === selectedCategory;
-      if (!matchesScope) return false;
-      if (!normalized) return true;
-      return (
-        product.name.toLowerCase().includes(normalized) ||
-        product.storeName.toLowerCase().includes(normalized) ||
-        product.categoryLabel.toLowerCase().includes(normalized) ||
-        product.ecoBadge.toLowerCase().includes(normalized) ||
-        product.materialNote.toLowerCase().includes(normalized)
-      );
-    });
-  }, [searchQuery, selectedCategory]);
+  const instantMatches = React.useMemo(
+    () =>
+      filterAndSortProducts(CATALOG_PRODUCTS, {
+        ...DEFAULT_PRODUCT_FILTERS,
+        query: searchQuery,
+        category: selectedCategory,
+      }),
+    [searchQuery, selectedCategory]
+  );
 
-  const jumpToResults = (term?: string) => {
+  const navigateToCatalog = (term?: string) => {
+    const query = typeof term === "string" ? term : searchQuery;
     if (typeof term === "string") {
       setSearchQuery(term);
     }
     setIsOpen(false);
-    const section = document.getElementById("featured-products");
-    section?.scrollIntoView({ behavior: "smooth" });
+    router.push(
+      buildProductsUrl({
+        query,
+        category: selectedCategory,
+      })
+    );
   };
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    jumpToResults();
+    navigateToCatalog();
   };
 
   return (
@@ -161,7 +164,7 @@ export function SearchInterface() {
             <button
               key={term}
               type="button"
-              onClick={() => jumpToResults(term)}
+              onClick={() => navigateToCatalog(term)}
               className="rounded-full border border-linen bg-white px-3 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-pine hover:text-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine cursor-pointer"
             >
               {term}
@@ -176,49 +179,69 @@ export function SearchInterface() {
             aria-label="Instant search preview results"
             className="absolute right-4 left-4 z-30 mt-2 rounded-2xl border border-linen bg-white p-4 shadow-xl sm:right-6 sm:left-6 lg:right-8 lg:left-8"
           >
-            <div className="mb-3 flex items-center justify-between text-xs text-ink-muted">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
               <span>
-                Static catalog preview ({instantMatches.length}{" "}
-                {instantMatches.length === 1 ? "match" : "matches"})
+                Catalog matches ({instantMatches.length}{" "}
+                {instantMatches.length === 1 ? "item" : "items"})
               </span>
-              <button
-                type="button"
-                onClick={() => setIsOpen(false)}
-                className="font-medium text-pine hover:underline cursor-pointer"
-              >
-                Close
-              </button>
+              <div className="flex items-center gap-4">
+                <Link
+                  href={buildProductsUrl({
+                    query: searchQuery,
+                    category: selectedCategory,
+                  })}
+                  onClick={() => setIsOpen(false)}
+                  className="font-semibold text-pine hover:underline"
+                >
+                  Open full results &rarr;
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  className="font-medium text-ink-secondary hover:text-ink cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
             </div>
 
             {instantMatches.length === 0 ? (
               <div className="rounded-xl bg-surface px-4 py-6 text-center">
                 <p className="text-sm font-semibold text-ink">
-                  No demonstration goods matched &ldquo;{searchQuery}&rdquo;
+                  No goods matched &ldquo;{searchQuery}&rdquo;
                 </p>
                 <p className="mt-1 text-xs text-ink-secondary">
                   Try searching for &ldquo;Stoneware&rdquo;, &ldquo;Matcha&rdquo;,
-                  or clear filters to view all items.
+                  or browse all products.
                 </p>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="mt-3"
-                  onClick={() => {
-                    setSearchQuery("");
-                    setSelectedCategory("all");
-                  }}
-                >
-                  Reset Search
-                </Button>
+                <div className="mt-3 flex justify-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setSelectedCategory("all");
+                    }}
+                  >
+                    Reset Search
+                  </Button>
+                  <Link
+                    href="/products"
+                    onClick={() => setIsOpen(false)}
+                    className="inline-flex h-9 items-center justify-center rounded-full border border-linen bg-white px-4 text-xs font-semibold text-ink hover:bg-surface"
+                  >
+                    Browse All Products
+                  </Link>
+                </div>
               </div>
             ) : (
               <ul className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                 {instantMatches.slice(0, 6).map((item) => (
                   <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => jumpToResults(item.name)}
-                      className="flex w-full items-center gap-3 rounded-xl border border-linen bg-surface/40 p-2.5 text-left transition-colors hover:border-pine hover:bg-surface cursor-pointer"
+                    <Link
+                      href={`/products/${item.slug}`}
+                      onClick={() => setIsOpen(false)}
+                      className="flex w-full items-center gap-3 rounded-xl border border-linen bg-surface/40 p-2.5 text-left transition-colors hover:border-pine hover:bg-surface"
                     >
                       <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-surface-muted">
                         <Image
@@ -244,7 +267,7 @@ export function SearchInterface() {
                         className="h-4 w-4 shrink-0 text-ink-muted"
                         aria-hidden="true"
                       />
-                    </button>
+                    </Link>
                   </li>
                 ))}
               </ul>

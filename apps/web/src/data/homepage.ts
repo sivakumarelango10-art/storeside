@@ -1,98 +1,44 @@
 /**
- * Static demonstration catalog and editorial content for StoreSide Phase 1.
+ * Static demonstration catalog and editorial content for StoreSide.
  *
  * Clearly isolated from future backend API contracts; all monetary amounts are
  * represented in integer cents to match platform currency precision rules.
  */
 
-export type CategorySlug =
-  | "all"
-  | "tableware"
-  | "textiles"
-  | "skincare"
-  | "carry"
-  | "workspace"
-  | "tea";
+export type {
+  CategorySlug,
+  DemoProduct,
+  EcoPillar,
+  FooterColumn,
+  IndependentSeller,
+  Product,
+  ShoppingCategory,
+  TrendingCollection,
+} from "@/types/catalog";
 
-export interface ShoppingCategory {
-  id: Exclude<CategorySlug, "all">;
-  name: string;
-  tagline: string;
-  itemCountLabel: string;
-  imageSrc: string;
-  imageAlt: string;
-}
+export { CATALOG_PRODUCTS, FEATURED_PRODUCTS } from "@/data/catalog";
 
-export interface DemoProduct {
-  id: string;
-  slug: string;
-  name: string;
-  category: Exclude<CategorySlug, "all">;
-  categoryLabel: string;
-  storeName: string;
-  storeLocation: string;
-  priceCents: number;
-  compareAtCents?: number;
-  rating: string;
-  reviewCount: number;
-  ecoBadge: string;
-  materialNote: string;
-  imageSrc: string;
-  imageAlt: string;
-  isNew?: boolean;
-}
-
-export interface TrendingCollection {
-  id: string;
-  title: string;
-  subtitle: string;
-  description: string;
-  curatedCount: string;
-  ecoHighlight: string;
-  imageSrc: string;
-  imageAlt: string;
-  filterCategory: Exclude<CategorySlug, "all">;
-}
-
-export interface IndependentSeller {
-  id: string;
-  name: string;
-  handle: string;
-  location: string;
-  foundedYear: string;
-  specialty: string;
-  ecoPledge: string;
-  story: string;
-  featuredProductImage: string;
-  featuredProductAlt: string;
-  activeListingsLabel: string;
-}
-
-export interface EcoPillar {
-  id: string;
-  metric: string;
-  title: string;
-  description: string;
-}
-
-export interface FooterColumn {
-  heading: string;
-  links: { label: string; href: string }[];
-}
+import type {
+  EcoPillar,
+  FooterColumn,
+  IndependentSeller,
+  ShoppingCategory,
+  TrendingCollection,
+} from "@/types/catalog";
 
 export const DEMO_ANNOUNCEMENT = {
   badge: "Prototype Preview",
   text: "Plastic-free parcels across 340+ independent stores · Zero platform fees for new makers for 60 days",
   ctaLabel: "Explore Eco Pledge",
-  ctaHref: "#sustainability",
+  ctaHref: "/#sustainability",
 } as const;
 
 export const NAV_LINKS = [
-  { label: "Categories", href: "#categories" },
-  { label: "Featured Goods", href: "#featured-products" },
-  { label: "Collections", href: "#collections" },
-  { label: "Independent Sellers", href: "#sellers" },
-  { label: "Sustainability", href: "#sustainability" },
+  { label: "Shop All", href: "/products" },
+  { label: "Categories", href: "/#categories" },
+  { label: "Collections", href: "/#collections" },
+  { label: "Independent Sellers", href: "/#sellers" },
+  { label: "Sustainability", href: "/#sustainability" },
 ] as const;
 
 export const SEARCH_SCOPES = [
@@ -110,8 +56,8 @@ export const POPULAR_SEARCH_TERMS = [
   "Waxed Tote",
   "Matcha",
   "White Oak",
-  "Botanical Serum",
-  "Linen Pouch",
+  "Botanical",
+  "Linen",
 ] as const;
 
 export const SHOPPING_CATEGORIES: readonly ShoppingCategory[] = [
@@ -162,108 +108,6 @@ export const SHOPPING_CATEGORIES: readonly ShoppingCategory[] = [
     itemCountLabel: "31 maker pieces",
     imageSrc: "/images/product-tea.jpg",
     imageAlt: "Forest-moss glazed matcha bowl, bamboo whisk, and scoop on ash wood",
-  },
-];
-
-export const FEATURED_PRODUCTS: readonly DemoProduct[] = [
-  {
-    id: "prod-stoneware-carafe",
-    slug: "kyoto-speckled-pour-over-set",
-    name: "Speckled Stoneware Pour-Over Set",
-    category: "tableware",
-    categoryLabel: "Ceramics & Tableware",
-    storeName: "Hearth & Kiln",
-    storeLocation: "Portland, OR",
-    priceCents: 6800,
-    rating: "4.9",
-    reviewCount: 84,
-    ecoBadge: "Reclaimed Clay",
-    materialNote: "Lead-free mineral glaze",
-    imageSrc: "/images/product-ceramic.jpg",
-    imageAlt: "Handmade speckled stoneware pour-over coffee carafe and cup on travertine",
-    isNew: true,
-  },
-  {
-    id: "prod-waxed-tote",
-    slug: "moss-canvas-cork-market-tote",
-    name: "Moss Canvas & Cork Market Tote",
-    category: "carry",
-    categoryLabel: "Everyday Carry",
-    storeName: "Timber & Fold",
-    storeLocation: "Asheville, NC",
-    priceCents: 9400,
-    compareAtCents: 11200,
-    rating: "4.8",
-    reviewCount: 61,
-    ecoBadge: "Plant-Waxed",
-    materialNote: "GOTS organic cotton + cork",
-    imageSrc: "/images/product-tote.jpg",
-    imageAlt: "Structured moss-green waxed canvas tote bag with cork base and straps",
-  },
-  {
-    id: "prod-oak-desk-tray",
-    slug: "ash-oak-modular-desk-tray",
-    name: "White Oak Desk Valet & Pen Cup",
-    category: "workspace",
-    categoryLabel: "Workspace & Wood",
-    storeName: "Alder Studio",
-    storeLocation: "Minneapolis, MN",
-    priceCents: 7600,
-    rating: "4.9",
-    reviewCount: 47,
-    ecoBadge: "FSC Certified",
-    materialNote: "Beeswax oil hand finish",
-    imageSrc: "/images/product-desk.jpg",
-    imageAlt: "Solid white oak desk organizer tray with matte sage pen cup and brass weight",
-    isNew: true,
-  },
-  {
-    id: "prod-matcha-ritual",
-    slug: "forest-glaze-matcha-chawan-set",
-    name: "Forest Glaze Matcha Chawan & Whisk",
-    category: "tea",
-    categoryLabel: "Tea & Pantry",
-    storeName: "Studio Kura",
-    storeLocation: "Seattle, WA",
-    priceCents: 8200,
-    rating: "5.0",
-    reviewCount: 112,
-    ecoBadge: "Small Batch",
-    materialNote: "Wild-harvested bamboo whisk",
-    imageSrc: "/images/product-tea.jpg",
-    imageAlt: "Matte moss-green glazed matcha bowl with bamboo whisk and scoop on wood",
-  },
-  {
-    id: "prod-botanical-elixir",
-    slug: "cold-pressed-meadow-barrier-oil",
-    name: "Cold-Pressed Meadow Barrier Oil",
-    category: "skincare",
-    categoryLabel: "Botanical Care",
-    storeName: "Verdant Apothecary",
-    storeLocation: "Burlington, VT",
-    priceCents: 4400,
-    rating: "4.9",
-    reviewCount: 93,
-    ecoBadge: "Refillable Glass",
-    materialNote: "Recycled amber glass + cork",
-    imageSrc: "/images/product-botanical.jpg",
-    imageAlt: "Amber glass skincare dropper bottle with cork collar on limestone",
-  },
-  {
-    id: "prod-linen-pouches",
-    slug: "undyed-flax-pantry-pouch-trio",
-    name: "Undyed Belgian Linen Pouch Trio",
-    category: "textiles",
-    categoryLabel: "Organic Textiles",
-    storeName: "Oat & Loom",
-    storeLocation: "Eugene, OR",
-    priceCents: 3600,
-    rating: "4.8",
-    reviewCount: 52,
-    ecoBadge: "Zero Dye",
-    materialNote: "100% European flax linen",
-    imageSrc: "/images/product-linen.jpg",
-    imageAlt: "Two undyed textured organic linen drawstring pouches with cotton cords",
   },
 ];
 
@@ -393,38 +237,38 @@ export const FOOTER_COLUMNS: readonly FooterColumn[] = [
   {
     heading: "Shop Goods",
     links: [
-      { label: "Ceramics & Tableware", href: "#featured-products" },
-      { label: "Organic Textiles", href: "#featured-products" },
-      { label: "Botanical Care", href: "#featured-products" },
-      { label: "Everyday Carry", href: "#featured-products" },
-      { label: "Trending Collections", href: "#collections" },
+      { label: "All Products", href: "/products" },
+      { label: "Ceramics & Tableware", href: "/products?category=tableware" },
+      { label: "Organic Textiles", href: "/products?category=textiles" },
+      { label: "Botanical Care", href: "/products?category=skincare" },
+      { label: "Everyday Carry", href: "/products?category=carry" },
     ],
   },
   {
     heading: "Independent Sellers",
     links: [
-      { label: "Explore Maker Stores", href: "#sellers" },
-      { label: "Open Your Storefront", href: "#newsletter" },
-      { label: "Multi-Tenant Storefronts", href: "#sellers" },
-      { label: "Transparent Pricing", href: "#sustainability" },
+      { label: "Explore Maker Stores", href: "/#sellers" },
+      { label: "Open Your Storefront", href: "/#newsletter" },
+      { label: "Trending Collections", href: "/#collections" },
+      { label: "Transparent Pricing", href: "/#sustainability" },
     ],
   },
   {
     heading: "Sustainability",
     links: [
-      { label: "Plastic-Free Standard", href: "#sustainability" },
-      { label: "Material Verification", href: "#sustainability" },
-      { label: "Refill & Repair Culture", href: "#collections" },
-      { label: "Carbon-Aware Shipping", href: "#sustainability" },
+      { label: "Plastic-Free Standard", href: "/#sustainability" },
+      { label: "Material Verification", href: "/#sustainability" },
+      { label: "Refill & Repair Culture", href: "/#collections" },
+      { label: "Carbon-Aware Shipping", href: "/#sustainability" },
     ],
   },
   {
     heading: "Customer Care",
     links: [
-      { label: "Shipping & Delivery", href: "#sustainability" },
-      { label: "Returns & Repairs", href: "#featured-products" },
-      { label: "Accessibility Commitment", href: "#footer" },
-      { label: "Contact StoreSide", href: "#newsletter" },
+      { label: "Shopping Cart", href: "/cart" },
+      { label: "Saved Wishlist", href: "/wishlist" },
+      { label: "Shipping & Delivery", href: "/#sustainability" },
+      { label: "Contact StoreSide", href: "/#newsletter" },
     ],
   },
 ];

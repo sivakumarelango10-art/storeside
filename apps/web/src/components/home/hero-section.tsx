@@ -1,4 +1,5 @@
 import Image from "next/image";
+import Link from "next/link";
 import { ArrowRight, CheckCircle2, Leaf, ShieldCheck, Store } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
@@ -30,13 +31,13 @@ export function HeroSection() {
           </p>
 
           <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
-            <a
-              href="#featured-products"
+            <Link
+              href="/products"
               className="inline-flex h-12 items-center justify-center gap-2 rounded-full bg-pine px-7 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-pine-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-2"
             >
-              Explore Featured Goods
+              Explore All Goods
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </a>
+            </Link>
             <a
               href="#sellers"
               className="inline-flex h-12 items-center justify-center gap-2 rounded-full border border-linen bg-white px-7 text-sm font-semibold text-ink transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-2"

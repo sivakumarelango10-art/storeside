@@ -1,14 +1,19 @@
 "use client";
 
 import * as React from "react";
-import { AlertCircle, PackageSearch, RotateCcw } from "lucide-react";
+import Link from "next/link";
+import { AlertCircle, ArrowRight, PackageSearch, RotateCcw } from "lucide-react";
 import {
   FEATURED_PRODUCTS,
   SEARCH_SCOPES,
   type CategorySlug,
 } from "@/data/homepage";
+import {
+  DEFAULT_PRODUCT_FILTERS,
+  filterAndSortProducts,
+} from "@/lib/catalog";
 import { cn } from "@/lib/utils";
-import { useStorefrontPreview } from "@/components/home/storefront-preview-provider";
+import { useStorefront } from "@/components/providers/storefront-provider";
 import { SectionHeading } from "@/components/home/section-heading";
 import { ProductCard } from "@/components/home/product-card";
 import { Button } from "@/components/ui/button";
@@ -26,7 +31,7 @@ export function FeaturedProducts() {
     wishlistIds,
     toggleWishlist,
     addToBag,
-  } = useStorefrontPreview();
+  } = useStorefront();
 
   const [viewState, setViewState] = React.useState<CatalogViewState>("ready");
   const loadingTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
@@ -41,22 +46,15 @@ export function FeaturedProducts() {
     };
   }, []);
 
-  const filteredProducts = React.useMemo(() => {
-    const normalized = searchQuery.trim().toLowerCase();
-    return FEATURED_PRODUCTS.filter((product) => {
-      const matchesCategory =
-        selectedCategory === "all" || product.category === selectedCategory;
-      if (!matchesCategory) return false;
-      if (!normalized) return true;
-      return (
-        product.name.toLowerCase().includes(normalized) ||
-        product.storeName.toLowerCase().includes(normalized) ||
-        product.categoryLabel.toLowerCase().includes(normalized) ||
-        product.ecoBadge.toLowerCase().includes(normalized) ||
-        product.materialNote.toLowerCase().includes(normalized)
-      );
-    });
-  }, [selectedCategory, searchQuery]);
+  const filteredProducts = React.useMemo(
+    () =>
+      filterAndSortProducts(FEATURED_PRODUCTS, {
+        ...DEFAULT_PRODUCT_FILTERS,
+        query: searchQuery,
+        category: selectedCategory,
+      }),
+    [selectedCategory, searchQuery]
+  );
 
   const handleCategoryChange = (category: CategorySlug) => {
     setSelectedCategory(category);
@@ -93,8 +91,15 @@ export function FeaturedProducts() {
             description="Browse static demonstration products crafted by independent StoreSide merchants."
           />
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-3">
             <Badge variant="neutral">Static Preview Catalog</Badge>
+            <Link
+              href="/products"
+              className="inline-flex items-center gap-1 text-sm font-semibold text-pine underline decoration-pine/30 underline-offset-4 transition-colors hover:text-pine-hover"
+            >
+              Browse full catalog
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
             {searchQuery.trim() ? (
               <Button
                 variant="outline"

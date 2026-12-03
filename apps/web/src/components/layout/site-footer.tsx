@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Globe, Leaf, ShieldCheck } from "lucide-react";
 import { FOOTER_COLUMNS } from "@/data/homepage";
 import { StoreSideLogo } from "@/components/brand/storeside-logo";
@@ -40,12 +41,12 @@ export function SiteFooter() {
                 <ul className="mt-4 space-y-2.5">
                   {column.links.map((link) => (
                     <li key={link.label}>
-                      <a
+                      <Link
                         href={link.href}
                         className="text-sm text-[#b9c5bc] transition-colors hover:text-white focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#a8d5b5]"
                       >
                         {link.label}
-                      </a>
+                      </Link>
                     </li>
                   ))}
                 </ul>
@@ -56,8 +57,8 @@ export function SiteFooter() {
 
         <div className="mt-12 flex flex-col items-start justify-between gap-4 border-t border-white/12 pt-8 text-xs text-[#9eaea2] sm:flex-row sm:items-center">
           <p>
-            &copy; 2026 StoreSide Platform. Phase 1 customer storefront
-            prototype using static demonstration data.
+            &copy; 2026 StoreSide Platform. Customer storefront prototype using
+            static demonstration data.
           </p>
 
           <div className="flex flex-wrap items-center gap-5">
@@ -65,12 +66,12 @@ export function SiteFooter() {
               <Globe className="h-3.5 w-3.5" aria-hidden="true" />
               English (US) · USD ($)
             </span>
-            <a href="#sustainability" className="hover:text-white">
+            <Link href="/#sustainability" className="hover:text-white">
               Privacy
-            </a>
-            <a href="#featured-products" className="hover:text-white">
-              Terms
-            </a>
+            </Link>
+            <Link href="/products" className="hover:text-white">
+              Catalog
+            </Link>
           </div>
         </div>
       </div>

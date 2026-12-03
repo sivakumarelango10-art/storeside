@@ -2,8 +2,13 @@
 
 import * as React from "react";
 import Image from "next/image";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import {
+  Heart,
   Menu,
+  Minus,
+  Plus,
   Search,
   ShoppingBag,
   Sparkles,
@@ -13,20 +18,25 @@ import {
 import { NAV_LINKS } from "@/data/homepage";
 import { formatCurrencyFromCents } from "@/lib/format";
 import { StoreSideLogo } from "@/components/brand/storeside-logo";
-import { useStorefrontPreview } from "@/components/home/storefront-preview-provider";
+import { useStorefront } from "@/components/providers/storefront-provider";
 import { Button } from "@/components/ui/button";
 
-/** Sticky responsive site header with mobile navigation drawer and preview bag drawer. */
+/** Sticky responsive site header with navigation drawer, wishlist link, and cart drawer. */
 export function SiteHeader() {
+  const pathname = usePathname();
+  const router = useRouter();
+
   const {
     bagItems,
     totalBagCount,
+    bagSubtotalCents,
+    updateBagQuantity,
     removeFromBag,
     clearBag,
     isBagOpen,
     setIsBagOpen,
-    wishlistIds,
-  } = useStorefrontPreview();
+    wishlistCount,
+  } = useStorefront();
 
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
 
@@ -41,22 +51,17 @@ export function SiteHeader() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [setIsBagOpen]);
 
-  const bagSubtotalCents = React.useMemo(
-    () =>
-      bagItems.reduce(
-        (total, item) => total + item.product.priceCents * item.quantity,
-        0
-      ),
-    [bagItems]
-  );
-
-  const focusSearchInput = () => {
+  const handleSearchAction = () => {
     setMobileMenuOpen(false);
-    const input = document.getElementById("storeside-search-input");
-    if (input instanceof HTMLInputElement) {
-      input.scrollIntoView({ behavior: "smooth", block: "center" });
-      input.focus({ preventScroll: true });
+    if (pathname === "/") {
+      const input = document.getElementById("storeside-search-input");
+      if (input instanceof HTMLInputElement) {
+        input.scrollIntoView({ behavior: "smooth", block: "center" });
+        input.focus({ preventScroll: true });
+        return;
+      }
     }
+    router.push("/products");
   };
 
   return (
@@ -82,21 +87,21 @@ export function SiteHeader() {
             className="hidden items-center gap-7 lg:flex"
           >
             {NAV_LINKS.map((item) => (
-              <a
+              <Link
                 key={item.href}
                 href={item.href}
                 className="text-sm font-medium text-ink-secondary transition-colors hover:text-pine focus-visible:rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-4"
               >
                 {item.label}
-              </a>
+              </Link>
             ))}
           </nav>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <button
               type="button"
-              onClick={focusSearchInput}
-              aria-label="Jump to catalog search"
+              onClick={handleSearchAction}
+              aria-label="Search catalog"
               className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-linen bg-surface text-ink-secondary transition-colors hover:border-[#cfc7b8] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine sm:w-auto sm:gap-2 sm:px-3.5 cursor-pointer"
             >
               <Search className="h-4 w-4" aria-hidden="true" />
@@ -105,21 +110,33 @@ export function SiteHeader() {
               </span>
             </button>
 
-            <a
-              href="#sellers"
-              className="hidden rounded-full border border-linen bg-white px-4 py-2 text-xs font-semibold text-ink transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine md:inline-flex"
+            <Link
+              href="/wishlist"
+              aria-label={`Saved wishlist (${wishlistCount} items)`}
+              className="relative inline-flex h-10 items-center gap-1.5 rounded-full border border-linen bg-white px-3 text-xs font-semibold text-ink transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine"
             >
-              Open a Store
-            </a>
+              <Heart
+                className={
+                  wishlistCount > 0
+                    ? "h-4 w-4 fill-pine text-pine"
+                    : "h-4 w-4 text-ink-secondary"
+                }
+                aria-hidden="true"
+              />
+              <span className="hidden md:inline">Wishlist</span>
+              <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-surface-sage px-1.5 py-0.5 font-mono text-[11px] leading-none text-pine">
+                {wishlistCount}
+              </span>
+            </Link>
 
             <button
               type="button"
               onClick={() => setIsBagOpen(true)}
-              aria-label={`Open preview shopping bag (${totalBagCount} items)`}
+              aria-label={`Open shopping bag (${totalBagCount} items)`}
               className="relative inline-flex h-10 items-center gap-2 rounded-full bg-pine px-3.5 text-xs font-semibold text-white transition-colors hover:bg-pine-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-2 sm:px-4 cursor-pointer"
             >
               <ShoppingBag className="h-4 w-4" aria-hidden="true" />
-              <span className="hidden sm:inline">Bag</span>
+              <span className="hidden sm:inline">Cart</span>
               <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-white/20 px-1.5 py-0.5 font-mono text-[11px] leading-none text-white">
                 {totalBagCount}
               </span>
@@ -161,45 +178,57 @@ export function SiteHeader() {
                 className="mt-6 flex flex-col gap-1"
               >
                 {NAV_LINKS.map((item) => (
-                  <a
+                  <Link
                     key={item.href}
                     href={item.href}
                     onClick={() => setMobileMenuOpen(false)}
                     className="rounded-xl px-3.5 py-3 text-base font-medium text-ink transition-colors hover:bg-surface hover:text-pine"
                   >
                     {item.label}
-                  </a>
+                  </Link>
                 ))}
+                <Link
+                  href="/wishlist"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center justify-between rounded-xl px-3.5 py-3 text-base font-medium text-ink transition-colors hover:bg-surface hover:text-pine"
+                >
+                  <span>Saved Wishlist</span>
+                  <span className="rounded-full bg-surface-sage px-2.5 py-0.5 font-mono text-xs text-pine">
+                    {wishlistCount}
+                  </span>
+                </Link>
+                <Link
+                  href="/cart"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center justify-between rounded-xl px-3.5 py-3 text-base font-medium text-ink transition-colors hover:bg-surface hover:text-pine"
+                >
+                  <span>Shopping Cart</span>
+                  <span className="rounded-full bg-surface-sage px-2.5 py-0.5 font-mono text-xs text-pine">
+                    {totalBagCount}
+                  </span>
+                </Link>
               </nav>
             </div>
 
             <div className="space-y-3 border-t border-linen pt-5">
-              <div className="rounded-xl bg-surface p-3.5 text-xs text-ink-secondary">
-                <p className="font-semibold text-ink">
-                  Saved Favorites: {wishlistIds.length}
-                </p>
-                <p className="mt-1">
-                  Static prototype preview for StoreSide Phase 1.
-                </p>
-              </div>
-              <a
-                href="#newsletter"
+              <Link
+                href="/products"
                 onClick={() => setMobileMenuOpen(false)}
                 className="flex w-full items-center justify-center rounded-full bg-pine px-5 py-3 text-sm font-semibold text-white hover:bg-pine-hover"
               >
-                Join StoreSide Early Access
-              </a>
+                Browse All Goods
+              </Link>
             </div>
           </div>
         </div>
       ) : null}
 
-      {/* Preview Bag Drawer */}
+      {/* Slide-over Cart Drawer */}
       {isBagOpen ? (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Preview shopping bag"
+          aria-label="Shopping cart drawer"
           className="fixed inset-0 z-50 flex justify-end"
         >
           <div
@@ -211,16 +240,17 @@ export function SiteHeader() {
             <div className="flex items-center justify-between border-b border-linen px-6 py-4">
               <div>
                 <h2 className="font-display text-lg font-semibold text-ink">
-                  Your Preview Bag
+                  Your Shopping Cart
                 </h2>
                 <p className="text-xs text-ink-muted">
-                  Static UI preview · Local state only
+                  {totalBagCount} {totalBagCount === 1 ? "item" : "items"} saved
+                  for this session
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setIsBagOpen(false)}
-                aria-label="Close preview bag"
+                aria-label="Close shopping cart drawer"
                 className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-linen text-ink-secondary hover:bg-surface cursor-pointer"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
@@ -234,34 +264,32 @@ export function SiteHeader() {
                     <ShoppingBag className="h-5 w-5" aria-hidden="true" />
                   </div>
                   <p className="mt-4 font-display text-base font-semibold text-ink">
-                    Your preview bag is empty
+                    Your cart is empty
                   </p>
                   <p className="mt-1.5 max-w-xs text-sm text-ink-secondary">
-                    Explore featured independent goods and select &ldquo;Add to
-                    Bag&rdquo; to preview multi-store items here.
+                    Explore independent maker goods and add items to build your
+                    plastic-free order.
                   </p>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className="mt-5"
-                    onClick={() => {
-                      setIsBagOpen(false);
-                      const target =
-                        document.getElementById("featured-products");
-                      target?.scrollIntoView({ behavior: "smooth" });
-                    }}
+                  <Link
+                    href="/products"
+                    onClick={() => setIsBagOpen(false)}
+                    className="mt-5 inline-flex h-10 items-center justify-center rounded-full bg-surface-sage px-5 text-xs font-semibold text-pine transition-colors hover:bg-[#dce8df]"
                   >
-                    Browse Featured Goods
-                  </Button>
+                    Explore All Products
+                  </Link>
                 </div>
               ) : (
                 <ul className="space-y-4">
                   {bagItems.map(({ product, quantity }) => (
                     <li
                       key={product.id}
-                      className="flex items-center gap-4 rounded-2xl border border-linen bg-surface/50 p-3.5"
+                      className="flex items-start gap-4 rounded-2xl border border-linen bg-surface/50 p-3.5"
                     >
-                      <div className="relative h-18 w-18 shrink-0 overflow-hidden rounded-xl bg-surface-muted">
+                      <Link
+                        href={`/products/${product.slug}`}
+                        onClick={() => setIsBagOpen(false)}
+                        className="relative h-18 w-18 shrink-0 overflow-hidden rounded-xl bg-surface-muted"
+                      >
                         <Image
                           src={product.imageSrc}
                           alt={product.imageAlt}
@@ -269,24 +297,56 @@ export function SiteHeader() {
                           sizes="72px"
                           className="object-cover"
                         />
-                      </div>
+                      </Link>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-semibold text-ink">
+                        <Link
+                          href={`/products/${product.slug}`}
+                          onClick={() => setIsBagOpen(false)}
+                          className="block truncate text-sm font-semibold text-ink hover:text-pine"
+                        >
                           {product.name}
-                        </p>
+                        </Link>
                         <p className="text-xs text-ink-muted">
-                          by {product.storeName} · Qty {quantity}
+                          by {product.storeName}
                         </p>
-                        <p className="mt-1 font-mono text-sm font-semibold text-pine">
-                          {formatCurrencyFromCents(
-                            product.priceCents * quantity
-                          )}
-                        </p>
+                        <div className="mt-2.5 flex items-center justify-between gap-2">
+                          <div className="inline-flex items-center rounded-full border border-linen bg-white">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateBagQuantity(product.id, quantity - 1)
+                              }
+                              aria-label={`Decrease quantity of ${product.name}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-l-full text-ink-secondary hover:bg-surface cursor-pointer"
+                            >
+                              <Minus className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                            <span className="min-w-6 text-center font-mono text-xs font-semibold text-ink">
+                              {quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateBagQuantity(product.id, quantity + 1)
+                              }
+                              disabled={quantity >= product.stockCount}
+                              aria-label={`Increase quantity of ${product.name}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-r-full text-ink-secondary hover:bg-surface disabled:opacity-40 cursor-pointer"
+                            >
+                              <Plus className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          </div>
+                          <span className="font-mono text-sm font-semibold text-pine">
+                            {formatCurrencyFromCents(
+                              product.priceCents * quantity
+                            )}
+                          </span>
+                        </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => removeFromBag(product.id)}
-                        aria-label={`Remove ${product.name} from bag`}
+                        aria-label={`Remove ${product.name} from cart`}
                         className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink cursor-pointer"
                       >
                         <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -300,16 +360,17 @@ export function SiteHeader() {
             {bagItems.length > 0 ? (
               <div className="border-t border-linen bg-surface/60 px-6 py-5">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-ink-secondary">
-                    Estimated preview subtotal
-                  </span>
+                  <span className="text-ink-secondary">Subtotal</span>
                   <span className="font-mono text-base font-semibold text-ink">
                     {formatCurrencyFromCents(bagSubtotalCents)}
                   </span>
                 </div>
                 <p className="mt-1.5 flex items-center gap-1.5 text-xs text-ink-muted">
-                  <Sparkles className="h-3.5 w-3.5 text-pine" aria-hidden="true" />
-                  Checkout connects in a later phase via backend order APIs.
+                  <Sparkles
+                    className="h-3.5 w-3.5 text-pine"
+                    aria-hidden="true"
+                  />
+                  Plastic-free shipping calculated in cart summary.
                 </p>
                 <div className="mt-4 flex gap-3">
                   <Button
@@ -318,16 +379,15 @@ export function SiteHeader() {
                     onClick={clearBag}
                     className="flex-1"
                   >
-                    Clear Bag
+                    Clear
                   </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
+                  <Link
+                    href="/cart"
                     onClick={() => setIsBagOpen(false)}
-                    className="flex-2"
+                    className="inline-flex h-9 flex-2 items-center justify-center rounded-full bg-pine px-4 text-xs font-semibold text-white transition-colors hover:bg-pine-hover"
                   >
-                    Continue Exploring
-                  </Button>
+                    View Full Cart
+                  </Link>
                 </div>
               </div>
             ) : null}

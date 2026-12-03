@@ -1,4 +1,5 @@
 import Image from "next/image";
+import Link from "next/link";
 import { ArrowRight, Leaf, MapPin, Store } from "lucide-react";
 import { INDEPENDENT_SELLERS } from "@/data/homepage";
 import { SectionHeading } from "@/components/home/section-heading";
@@ -73,13 +74,13 @@ export function SellerDiscovery() {
                     <Leaf className="h-3.5 w-3.5" aria-hidden="true" />
                     {seller.ecoPledge}
                   </span>
-                  <a
-                    href="#featured-products"
+                  <Link
+                    href={`/products?q=${encodeURIComponent(seller.name)}`}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-ink transition-colors hover:text-pine"
                   >
                     View pieces
                     <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </a>
+                  </Link>
                 </div>
               </div>
             </article>
