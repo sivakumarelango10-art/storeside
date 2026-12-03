@@ -1,0 +1,339 @@
+"use client";
+
+import * as React from "react";
+import Image from "next/image";
+import {
+  Menu,
+  Search,
+  ShoppingBag,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { NAV_LINKS } from "@/data/homepage";
+import { formatCurrencyFromCents } from "@/lib/format";
+import { StoreSideLogo } from "@/components/brand/storeside-logo";
+import { useStorefrontPreview } from "@/components/home/storefront-preview-provider";
+import { Button } from "@/components/ui/button";
+
+/** Sticky responsive site header with mobile navigation drawer and preview bag drawer. */
+export function SiteHeader() {
+  const {
+    bagItems,
+    totalBagCount,
+    removeFromBag,
+    clearBag,
+    isBagOpen,
+    setIsBagOpen,
+    wishlistIds,
+  } = useStorefrontPreview();
+
+  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileMenuOpen(false);
+        setIsBagOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [setIsBagOpen]);
+
+  const bagSubtotalCents = React.useMemo(
+    () =>
+      bagItems.reduce(
+        (total, item) => total + item.product.priceCents * item.quantity,
+        0
+      ),
+    [bagItems]
+  );
+
+  const focusSearchInput = () => {
+    setMobileMenuOpen(false);
+    const input = document.getElementById("storeside-search-input");
+    if (input instanceof HTMLInputElement) {
+      input.scrollIntoView({ behavior: "smooth", block: "center" });
+      input.focus({ preventScroll: true });
+    }
+  };
+
+  return (
+    <>
+      <header className="sticky top-0 z-40 border-b border-linen bg-white/95 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:h-18 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-navigation-drawer"
+              aria-label="Open navigation menu"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-linen bg-surface text-ink transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine lg:hidden cursor-pointer"
+            >
+              <Menu className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <StoreSideLogo showTagline />
+          </div>
+
+          <nav
+            aria-label="Primary navigation"
+            className="hidden items-center gap-7 lg:flex"
+          >
+            {NAV_LINKS.map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                className="text-sm font-medium text-ink-secondary transition-colors hover:text-pine focus-visible:rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-4"
+              >
+                {item.label}
+              </a>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={focusSearchInput}
+              aria-label="Jump to catalog search"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-linen bg-surface text-ink-secondary transition-colors hover:border-[#cfc7b8] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine sm:w-auto sm:gap-2 sm:px-3.5 cursor-pointer"
+            >
+              <Search className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden text-xs font-semibold sm:inline">
+                Search
+              </span>
+            </button>
+
+            <a
+              href="#sellers"
+              className="hidden rounded-full border border-linen bg-white px-4 py-2 text-xs font-semibold text-ink transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine md:inline-flex"
+            >
+              Open a Store
+            </a>
+
+            <button
+              type="button"
+              onClick={() => setIsBagOpen(true)}
+              aria-label={`Open preview shopping bag (${totalBagCount} items)`}
+              className="relative inline-flex h-10 items-center gap-2 rounded-full bg-pine px-3.5 text-xs font-semibold text-white transition-colors hover:bg-pine-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-2 sm:px-4 cursor-pointer"
+            >
+              <ShoppingBag className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Bag</span>
+              <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-white/20 px-1.5 py-0.5 font-mono text-[11px] leading-none text-white">
+                {totalBagCount}
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Navigation Drawer */}
+      {mobileMenuOpen ? (
+        <div
+          id="mobile-navigation-drawer"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile navigation"
+          className="fixed inset-0 z-50 flex lg:hidden"
+        >
+          <div
+            onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 bg-[#1a241e]/35 backdrop-blur-xs"
+            aria-hidden="true"
+          />
+          <div className="relative z-10 flex h-full w-full max-w-xs flex-col justify-between bg-white p-6 shadow-2xl">
+            <div>
+              <div className="flex items-center justify-between border-b border-linen pb-4">
+                <StoreSideLogo />
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-linen text-ink-secondary hover:bg-surface cursor-pointer"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <nav
+                aria-label="Mobile menu links"
+                className="mt-6 flex flex-col gap-1"
+              >
+                {NAV_LINKS.map((item) => (
+                  <a
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="rounded-xl px-3.5 py-3 text-base font-medium text-ink transition-colors hover:bg-surface hover:text-pine"
+                  >
+                    {item.label}
+                  </a>
+                ))}
+              </nav>
+            </div>
+
+            <div className="space-y-3 border-t border-linen pt-5">
+              <div className="rounded-xl bg-surface p-3.5 text-xs text-ink-secondary">
+                <p className="font-semibold text-ink">
+                  Saved Favorites: {wishlistIds.length}
+                </p>
+                <p className="mt-1">
+                  Static prototype preview for StoreSide Phase 1.
+                </p>
+              </div>
+              <a
+                href="#newsletter"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex w-full items-center justify-center rounded-full bg-pine px-5 py-3 text-sm font-semibold text-white hover:bg-pine-hover"
+              >
+                Join StoreSide Early Access
+              </a>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Preview Bag Drawer */}
+      {isBagOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Preview shopping bag"
+          className="fixed inset-0 z-50 flex justify-end"
+        >
+          <div
+            onClick={() => setIsBagOpen(false)}
+            className="fixed inset-0 bg-[#1a241e]/35 backdrop-blur-xs"
+            aria-hidden="true"
+          />
+          <div className="relative z-10 flex h-full w-full max-w-md flex-col bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-linen px-6 py-4">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-ink">
+                  Your Preview Bag
+                </h2>
+                <p className="text-xs text-ink-muted">
+                  Static UI preview · Local state only
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBagOpen(false)}
+                aria-label="Close preview bag"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-linen text-ink-secondary hover:bg-surface cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-6 py-5">
+              {bagItems.length === 0 ? (
+                <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-linen bg-surface/70 px-6 py-12 text-center">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-surface-sage text-pine">
+                    <ShoppingBag className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <p className="mt-4 font-display text-base font-semibold text-ink">
+                    Your preview bag is empty
+                  </p>
+                  <p className="mt-1.5 max-w-xs text-sm text-ink-secondary">
+                    Explore featured independent goods and select &ldquo;Add to
+                    Bag&rdquo; to preview multi-store items here.
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="mt-5"
+                    onClick={() => {
+                      setIsBagOpen(false);
+                      const target =
+                        document.getElementById("featured-products");
+                      target?.scrollIntoView({ behavior: "smooth" });
+                    }}
+                  >
+                    Browse Featured Goods
+                  </Button>
+                </div>
+              ) : (
+                <ul className="space-y-4">
+                  {bagItems.map(({ product, quantity }) => (
+                    <li
+                      key={product.id}
+                      className="flex items-center gap-4 rounded-2xl border border-linen bg-surface/50 p-3.5"
+                    >
+                      <div className="relative h-18 w-18 shrink-0 overflow-hidden rounded-xl bg-surface-muted">
+                        <Image
+                          src={product.imageSrc}
+                          alt={product.imageAlt}
+                          fill
+                          sizes="72px"
+                          className="object-cover"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-ink">
+                          {product.name}
+                        </p>
+                        <p className="text-xs text-ink-muted">
+                          by {product.storeName} · Qty {quantity}
+                        </p>
+                        <p className="mt-1 font-mono text-sm font-semibold text-pine">
+                          {formatCurrencyFromCents(
+                            product.priceCents * quantity
+                          )}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeFromBag(product.id)}
+                        aria-label={`Remove ${product.name} from bag`}
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {bagItems.length > 0 ? (
+              <div className="border-t border-linen bg-surface/60 px-6 py-5">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-ink-secondary">
+                    Estimated preview subtotal
+                  </span>
+                  <span className="font-mono text-base font-semibold text-ink">
+                    {formatCurrencyFromCents(bagSubtotalCents)}
+                  </span>
+                </div>
+                <p className="mt-1.5 flex items-center gap-1.5 text-xs text-ink-muted">
+                  <Sparkles className="h-3.5 w-3.5 text-pine" aria-hidden="true" />
+                  Checkout connects in a later phase via backend order APIs.
+                </p>
+                <div className="mt-4 flex gap-3">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={clearBag}
+                    className="flex-1"
+                  >
+                    Clear Bag
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => setIsBagOpen(false)}
+                    className="flex-2"
+                  >
+                    Continue Exploring
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}

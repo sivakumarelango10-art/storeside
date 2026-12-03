@@ -1,0 +1,10 @@
+﻿packages:
+  - "apps/*"
+  - "packages/*"
+
+allowBuilds:
+  "@nestjs/core": true
+  esbuild: true
+  "@scarf/scarf": false
+  sharp: false
+  unrs-resolver: false
