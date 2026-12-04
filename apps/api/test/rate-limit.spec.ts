@@ -42,6 +42,9 @@ describe('RateLimitGuard', () => {
     expect(resolveRateLimitPolicy('/api/v1/health', 'GET')).toBeNull();
     expect(resolveRateLimitPolicy('/api/v1/health/ready', 'GET')).toBeNull();
     expect(resolveRateLimitPolicy('/api/v1/checkout', 'POST')?.limit).toBe(20);
+    expect(
+      resolveRateLimitPolicy('/api/v1/storefront/green-leaf/checkout/sessions', 'POST')?.bucket,
+    ).toBe('checkout');
     expect(resolveRateLimitPolicy('/api/v1/auth/sync', 'POST')?.limit).toBe(30);
     expect(resolveRateLimitPolicy('/api/v1/admin/stores', 'GET')?.limit).toBe(60);
     expect(resolveRateLimitPolicy('/api/v1/storefront/products', 'GET')?.limit).toBe(180);

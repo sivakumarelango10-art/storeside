@@ -208,4 +208,7 @@ export class ExpireReservationsResultDto {
 
   @ApiProperty({ type: () => [StockReservationGroupDto] })
   groups!: StockReservationGroupDto[];
+
+  @ApiPropertyOptional({ type: Number })
+  expiredDetachedCheckoutCount?: number;
 }

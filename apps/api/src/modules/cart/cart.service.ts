@@ -15,6 +15,7 @@ import {
   MergeCartDto,
   UpdateCartItemDto,
 } from './dto/cart.dto';
+import { StorefrontCustomerHelper } from './storefront-customer.helper';
 
 export function roundMoney(amount: number): number {
   return Math.round((amount + Number.EPSILON) * 100) / 100;
@@ -63,6 +64,7 @@ export class CartService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly supabase: SupabaseService,
+    private readonly customerHelper: StorefrontCustomerHelper,
   ) {}
 
   async getCart(
@@ -134,7 +136,11 @@ export class CartService {
         });
       }
 
-      const customer = await this.ensureCustomerRecord(tx, variant.storeId, user);
+      const customer = await this.customerHelper.ensureAuthenticatedCustomer(
+        variant.storeId,
+        user,
+        tx,
+      );
 
       let cart = await tx.cart.findFirst({
         where: {
@@ -407,7 +413,11 @@ export class CartService {
           continue;
         }
 
-        const customer = await this.ensureCustomerRecord(tx, variant.storeId, user);
+        const customer = await this.customerHelper.ensureAuthenticatedCustomer(
+          variant.storeId,
+          user,
+          tx,
+        );
         let cart = await tx.cart.findFirst({
           where: {
             storeId: variant.storeId,
@@ -468,47 +478,6 @@ export class CartService {
     });
 
     return this.getCart(user, warnings);
-  }
-
-  private async ensureCustomerRecord(
-    tx: Pick<PrismaService, 'customer'>,
-    storeId: string,
-    user: AuthenticatedUser,
-  ) {
-    const normalizedEmail = user.email.trim().toLowerCase();
-    const existingByUser = await tx.customer.findFirst({
-      where: { storeId, userId: user.id },
-    });
-    if (existingByUser) {
-      return existingByUser;
-    }
-
-    const existingByEmail = await tx.customer.findUnique({
-      where: {
-        storeId_email: {
-          storeId,
-          email: normalizedEmail,
-        },
-      },
-    });
-    if (existingByEmail) {
-      return tx.customer.update({
-        where: { id: existingByEmail.id },
-        data: {
-          userId: user.id,
-          ...(user.fullName && !existingByEmail.fullName ? { fullName: user.fullName } : {}),
-        },
-      });
-    }
-
-    return tx.customer.create({
-      data: {
-        storeId,
-        userId: user.id,
-        email: normalizedEmail,
-        fullName: user.fullName ?? null,
-      },
-    });
   }
 
   private buildCartResponse(

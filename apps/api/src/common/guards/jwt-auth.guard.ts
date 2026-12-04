@@ -8,6 +8,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { ERROR_CODES } from '../constants/error-codes';
 import { ALLOW_UNPROVISIONED_KEY } from '../decorators/allow-unprovisioned.decorator';
+import { IS_OPTIONAL_AUTH_KEY } from '../decorators/optional-auth.decorator';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { AuthenticatedRequest } from '../interfaces/authenticated-user.interface';
 import { PrismaService } from '../../database/prisma.service';
@@ -35,7 +36,17 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    const token = this.extractBearerToken(req.header('authorization'));
+    const authHeader = req.header('authorization');
+    const isOptionalAuth = this.reflector.getAllAndOverride<boolean>(IS_OPTIONAL_AUTH_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+
+    if (isOptionalAuth && authHeader === undefined) {
+      return true;
+    }
+
+    const token = this.extractBearerToken(authHeader);
     if (!token) {
       throw new UnauthorizedException({
         code: ERROR_CODES.UNAUTHORIZED,

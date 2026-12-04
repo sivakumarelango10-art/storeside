@@ -1369,8 +1369,21 @@ export class CatalogService {
         });
       }
 
+      // Lock any existing inventory row before reading balances to prevent lost updates
+      // and ensure onHand >= reserved holds under concurrent stock adjustments or reservations.
+      let existingItem = variant.inventoryItem;
+      if (typeof tx.$queryRawUnsafe === 'function') {
+        await tx.$queryRawUnsafe(
+          'SELECT id FROM public.inventory_items WHERE variant_id = $1::uuid FOR UPDATE',
+          variant.id,
+        );
+        existingItem = await tx.inventoryItem.findUnique({
+          where: { variantId: variant.id },
+        });
+      }
+
       const currentItem =
-        variant.inventoryItem ??
+        existingItem ??
         (await tx.inventoryItem.create({
           data: {
             storeId,

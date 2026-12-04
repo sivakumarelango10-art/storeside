@@ -15,20 +15,22 @@ export function previewCheckout(
   storeId?: string,
   signal?: AbortSignal
 ): Promise<CheckoutPreviewResponse> {
-  return apiClient.post<CheckoutPreviewResponse>("/checkout/preview", {
-    accessToken,
-    body: storeId ? { storeId } : {},
-    signal,
-  });
+  return apiClient.post<CheckoutPreviewResponse>(
+    "/checkout/preview",
+    storeId ? { storeId } : {},
+    {
+      accessToken,
+      signal,
+    }
+  );
 }
 
 export function submitCheckout(
   accessToken: string,
   input: SubmitCheckoutInput
 ): Promise<CheckoutSubmitResponse> {
-  return apiClient.post<CheckoutSubmitResponse>("/checkout", {
+  return apiClient.post<CheckoutSubmitResponse>("/checkout", input, {
     accessToken,
-    body: input,
   });
 }
 
@@ -60,10 +62,13 @@ export function cancelCustomerOrder(
   orderId: string,
   reason?: string
 ): Promise<OrderDetail> {
-  return apiClient.post<OrderDetail>(`/orders/${orderId}/cancel`, {
-    accessToken,
-    body: reason ? { reason } : {},
-  });
+  return apiClient.post<OrderDetail>(
+    `/orders/${orderId}/cancel`,
+    reason ? { reason } : {},
+    {
+      accessToken,
+    }
+  );
 }
 
 export function listSellerOrders(
@@ -110,9 +115,9 @@ export function updateSellerOrderStatus(
 ): Promise<OrderDetail> {
   return apiClient.patch<OrderDetail>(
     `/stores/${storeId}/orders/${orderId}/status`,
+    input,
     {
       accessToken,
-      body: input,
     }
   );
 }
@@ -125,9 +130,9 @@ export function cancelSellerOrder(
 ): Promise<OrderDetail> {
   return apiClient.post<OrderDetail>(
     `/stores/${storeId}/orders/${orderId}/cancel`,
+    reason ? { reason } : {},
     {
       accessToken,
-      body: reason ? { reason } : {},
     }
   );
 }

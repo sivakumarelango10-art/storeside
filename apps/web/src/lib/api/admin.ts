@@ -63,10 +63,13 @@ export function suspendAdminStore(
   storeId: string,
   reason?: string
 ): Promise<AdminStoreDetail> {
-  return apiClient.post<AdminStoreDetail>(`/admin/stores/${storeId}/suspend`, {
-    accessToken,
-    body: reason?.trim() ? { reason: reason.trim() } : {},
-  });
+  return apiClient.post<AdminStoreDetail>(
+    `/admin/stores/${storeId}/suspend`,
+    reason?.trim() ? { reason: reason.trim() } : {},
+    {
+      accessToken,
+    }
+  );
 }
 
 export function reactivateAdminStore(
@@ -76,9 +79,9 @@ export function reactivateAdminStore(
 ): Promise<AdminStoreDetail> {
   return apiClient.post<AdminStoreDetail>(
     `/admin/stores/${storeId}/reactivate`,
+    reason?.trim() ? { reason: reason.trim() } : {},
     {
       accessToken,
-      body: reason?.trim() ? { reason: reason.trim() } : {},
     }
   );
 }
@@ -123,10 +126,13 @@ export function suspendAdminUser(
   userId: string,
   reason?: string
 ): Promise<AdminUserDetail> {
-  return apiClient.post<AdminUserDetail>(`/admin/users/${userId}/suspend`, {
-    accessToken,
-    body: reason?.trim() ? { reason: reason.trim() } : {},
-  });
+  return apiClient.post<AdminUserDetail>(
+    `/admin/users/${userId}/suspend`,
+    reason?.trim() ? { reason: reason.trim() } : {},
+    {
+      accessToken,
+    }
+  );
 }
 
 export function reactivateAdminUser(
@@ -134,10 +140,13 @@ export function reactivateAdminUser(
   userId: string,
   reason?: string
 ): Promise<AdminUserDetail> {
-  return apiClient.post<AdminUserDetail>(`/admin/users/${userId}/reactivate`, {
-    accessToken,
-    body: reason?.trim() ? { reason: reason.trim() } : {},
-  });
+  return apiClient.post<AdminUserDetail>(
+    `/admin/users/${userId}/reactivate`,
+    reason?.trim() ? { reason: reason.trim() } : {},
+    {
+      accessToken,
+    }
+  );
 }
 
 export function updateAdminUserRole(
@@ -146,13 +155,16 @@ export function updateAdminUserRole(
   platformRole: PlatformRole,
   reason?: string
 ): Promise<AdminUserDetail> {
-  return apiClient.patch<AdminUserDetail>(`/admin/users/${userId}/role`, {
-    accessToken,
-    body: {
+  return apiClient.patch<AdminUserDetail>(
+    `/admin/users/${userId}/role`,
+    {
       platformRole,
       ...(reason?.trim() ? { reason: reason.trim() } : {}),
     },
-  });
+    {
+      accessToken,
+    }
+  );
 }
 
 export function listAdminPlans(
@@ -169,9 +181,8 @@ export function createAdminPlan(
   accessToken: string,
   input: CreateAdminPlanInput
 ): Promise<AdminPlan> {
-  return apiClient.post<AdminPlan>("/admin/plans", {
+  return apiClient.post<AdminPlan>("/admin/plans", input, {
     accessToken,
-    body: input,
   });
 }
 
@@ -180,9 +191,8 @@ export function updateAdminPlan(
   planId: string,
   input: UpdateAdminPlanInput
 ): Promise<AdminPlan> {
-  return apiClient.patch<AdminPlan>(`/admin/plans/${planId}`, {
+  return apiClient.patch<AdminPlan>(`/admin/plans/${planId}`, input, {
     accessToken,
-    body: input,
   });
 }
 
@@ -210,9 +220,8 @@ export function createAdminSubscription(
   accessToken: string,
   input: CreateAdminSubscriptionInput
 ): Promise<AdminSubscription> {
-  return apiClient.post<AdminSubscription>("/admin/subscriptions", {
+  return apiClient.post<AdminSubscription>("/admin/subscriptions", input, {
     accessToken,
-    body: input,
   });
 }
 
@@ -223,9 +232,9 @@ export function updateAdminSubscription(
 ): Promise<AdminSubscription> {
   return apiClient.patch<AdminSubscription>(
     `/admin/subscriptions/${subscriptionId}`,
+    input,
     {
       accessToken,
-      body: input,
     }
   );
 }

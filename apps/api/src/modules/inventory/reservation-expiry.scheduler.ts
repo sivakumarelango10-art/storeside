@@ -9,6 +9,7 @@ export interface ReservationExpirySweepSummary {
   reason?: 'already_running' | 'shutting_down' | 'database_not_configured';
   batchesProcessed: number;
   expiredGroupCount: number;
+  expiredDetachedCheckoutCount: number;
   failed: boolean;
 }
 
@@ -88,6 +89,7 @@ export class ReservationExpiryScheduler implements OnApplicationBootstrap, OnMod
         reason: 'shutting_down',
         batchesProcessed: 0,
         expiredGroupCount: 0,
+        expiredDetachedCheckoutCount: 0,
         failed: false,
       });
     }
@@ -98,6 +100,7 @@ export class ReservationExpiryScheduler implements OnApplicationBootstrap, OnMod
         reason: 'already_running',
         batchesProcessed: 0,
         expiredGroupCount: 0,
+        expiredDetachedCheckoutCount: 0,
         failed: false,
       });
     }
@@ -108,6 +111,7 @@ export class ReservationExpiryScheduler implements OnApplicationBootstrap, OnMod
         reason: 'database_not_configured',
         batchesProcessed: 0,
         expiredGroupCount: 0,
+        expiredDetachedCheckoutCount: 0,
         failed: false,
       });
     }
@@ -129,6 +133,7 @@ export class ReservationExpiryScheduler implements OnApplicationBootstrap, OnMod
 
     let batchesProcessed = 0;
     let expiredGroupCount = 0;
+    let expiredDetachedCheckoutCount = 0;
 
     try {
       for (let batch = 0; batch < maxBatches; batch += 1) {
@@ -138,17 +143,20 @@ export class ReservationExpiryScheduler implements OnApplicationBootstrap, OnMod
 
         const result =
           await this.reservationsService.expireExpiredReservationGroupsBatch(batchSize);
+        const batchDetachedCount = result.expiredDetachedCheckoutCount ?? 0;
+
         batchesProcessed += 1;
         expiredGroupCount += result.expiredGroupCount;
+        expiredDetachedCheckoutCount += batchDetachedCount;
 
-        if (result.expiredGroupCount < batchSize) {
+        if (result.expiredGroupCount < batchSize && batchDetachedCount < batchSize) {
           break;
         }
       }
 
-      if (expiredGroupCount > 0) {
+      if (expiredGroupCount > 0 || expiredDetachedCheckoutCount > 0) {
         this.logger.log(
-          `Expired ${expiredGroupCount} overdue reservation group(s) across ${batchesProcessed} batch(es)`,
+          `Expired ${expiredGroupCount} overdue reservation group(s) and ${expiredDetachedCheckoutCount} detached checkout session(s) across ${batchesProcessed} batch(es)`,
         );
       }
 
@@ -156,6 +164,7 @@ export class ReservationExpiryScheduler implements OnApplicationBootstrap, OnMod
         skipped: false,
         batchesProcessed,
         expiredGroupCount,
+        expiredDetachedCheckoutCount,
         failed: false,
       };
     } catch (error: unknown) {
@@ -167,6 +176,7 @@ export class ReservationExpiryScheduler implements OnApplicationBootstrap, OnMod
         skipped: false,
         batchesProcessed,
         expiredGroupCount,
+        expiredDetachedCheckoutCount,
         failed: true,
       };
     }

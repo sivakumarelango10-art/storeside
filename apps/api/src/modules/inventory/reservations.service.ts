@@ -4,7 +4,12 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InventoryMovementReason, Prisma, StockReservationStatus } from '@prisma/client';
+import {
+  CheckoutSessionStatus,
+  InventoryMovementReason,
+  Prisma,
+  StockReservationStatus,
+} from '@prisma/client';
 import { createHash } from 'crypto';
 import { ERROR_CODES } from '../../common/constants/error-codes';
 import {
@@ -54,11 +59,12 @@ export class ReservationsService {
   ) {}
 
   async createReservationGroup(
-    actorId: string,
+    actorId: string | null,
     storeId: string,
     dto: CreateReservationGroupDto,
     headerIdempotencyKey: string | undefined,
     auditMeta: RequestAuditMeta,
+    existingTx?: Prisma.TransactionClient,
   ): Promise<StockReservationGroupDto> {
     const idempotencyKey = this.resolveIdempotencyKey(dto.idempotencyKey, headerIdempotencyKey);
     const { expiresAt, ttlSpec } = this.resolveExpiry(dto.ttlSeconds, dto.expiresAt);
@@ -70,165 +76,24 @@ export class ReservationsService {
     }
     this.validateRequestedItemsShape(dto.items);
 
+    const run = (tx: Prisma.TransactionClient) =>
+      this.createReservationGroupTx(
+        tx,
+        actorId,
+        storeId,
+        dto,
+        idempotencyKey,
+        expiresAt,
+        ttlSpec,
+        auditMeta,
+      );
+
+    if (existingTx) {
+      return run(existingTx);
+    }
+
     try {
-      return await this.prisma.$transaction(async (tx) => {
-        await acquireReservationIdempotencyLock(tx, storeId, idempotencyKey);
-
-        const existingGroup = await tx.stockReservationGroup.findUnique({
-          where: { storeId_idempotencyKey: { storeId, idempotencyKey } },
-          include: RESERVATION_GROUP_INCLUDE,
-        });
-
-        const resolvedItems = await this.resolveRequestedItems(
-          tx,
-          storeId,
-          dto.items,
-          Boolean(existingGroup),
-        );
-        const sortedItems = resolvedItems
-          .slice()
-          .sort((a, b) => a.inventoryItemId.localeCompare(b.inventoryItemId));
-
-        const requestFingerprint = this.buildRequestFingerprint({
-          storeId,
-          checkoutSessionId: dto.checkoutSessionId ?? null,
-          referenceType: dto.referenceType ?? null,
-          referenceId: dto.referenceId ?? null,
-          ttlSpec,
-          items: sortedItems,
-        });
-
-        if (existingGroup) {
-          if (existingGroup.requestFingerprint !== requestFingerprint) {
-            throw new ConflictException({
-              code: ERROR_CODES.IDEMPOTENCY_CONFLICT,
-              message: 'Idempotency key has already been used with a different reservation payload',
-            });
-          }
-          return mapReservationGroup(existingGroup);
-        }
-
-        if (dto.checkoutSessionId) {
-          await this.assertCheckoutSessionAvailable(tx, storeId, dto.checkoutSessionId);
-        }
-
-        await lockInventoryItemsForUpdate(
-          tx,
-          storeId,
-          sortedItems.map((item) => item.inventoryItemId),
-        );
-
-        // Re-check idempotency after acquiring row locks so concurrent same-key callers that
-        // waited on row locks replay or conflict rather than misreporting INSUFFICIENT_STOCK.
-        const postLockExistingGroup = await tx.stockReservationGroup.findUnique({
-          where: { storeId_idempotencyKey: { storeId, idempotencyKey } },
-          include: RESERVATION_GROUP_INCLUDE,
-        });
-        if (postLockExistingGroup) {
-          if (postLockExistingGroup.requestFingerprint !== requestFingerprint) {
-            throw new ConflictException({
-              code: ERROR_CODES.IDEMPOTENCY_CONFLICT,
-              message: 'Idempotency key has already been used with a different reservation payload',
-            });
-          }
-          return mapReservationGroup(postLockExistingGroup);
-        }
-
-        const inventoryRows = await tx.inventoryItem.findMany({
-          where: {
-            storeId,
-            id: { in: sortedItems.map((item) => item.inventoryItemId) },
-          },
-        });
-        const inventoryMap = new Map(inventoryRows.map((row) => [row.id, row]));
-
-        for (const requested of sortedItems) {
-          const item = inventoryMap.get(requested.inventoryItemId);
-          if (!item) {
-            throw new NotFoundException({
-              code: ERROR_CODES.NOT_FOUND,
-              message: 'Inventory item not found in this store',
-            });
-          }
-
-          if (item.available < requested.quantity) {
-            throw new ConflictException({
-              code: ERROR_CODES.INSUFFICIENT_STOCK,
-              message: `Insufficient available stock for inventory item ${item.id}: requested ${requested.quantity}, available ${item.available}`,
-            });
-          }
-        }
-
-        const createdGroup = await tx.stockReservationGroup.create({
-          data: {
-            storeId,
-            checkoutSessionId: dto.checkoutSessionId ?? null,
-            idempotencyKey,
-            requestFingerprint,
-            referenceType: dto.referenceType ?? null,
-            referenceId: dto.referenceId ?? null,
-            status: StockReservationStatus.active,
-            expiresAt,
-          },
-        });
-
-        for (const requested of sortedItems) {
-          await tx.stockReservation.create({
-            data: {
-              storeId,
-              groupId: createdGroup.id,
-              inventoryItemId: requested.inventoryItemId,
-              checkoutSessionId: dto.checkoutSessionId ?? null,
-              quantity: requested.quantity,
-              status: StockReservationStatus.active,
-              expiresAt,
-            },
-          });
-
-          // `available` is intentionally omitted so DB `BEFORE UPDATE` trigger maintains `on_hand - reserved`.
-          await tx.inventoryItem.update({
-            where: { id: requested.inventoryItemId },
-            data: {
-              reserved: { increment: requested.quantity },
-            },
-          });
-        }
-
-        const loadedGroup = await tx.stockReservationGroup.findFirst({
-          where: { id: createdGroup.id, storeId },
-          include: RESERVATION_GROUP_INCLUDE,
-        });
-        if (!loadedGroup) {
-          throw new NotFoundException({
-            code: ERROR_CODES.NOT_FOUND,
-            message: 'Reservation group could not be loaded after creation',
-          });
-        }
-
-        await this.auditService.record(
-          {
-            storeId,
-            actorId,
-            action: 'inventory_reservation.created',
-            resourceType: 'stock_reservation_group',
-            resourceId: loadedGroup.id,
-            beforeData: null,
-            afterData: {
-              id: loadedGroup.id,
-              status: loadedGroup.status,
-              idempotencyKey: loadedGroup.idempotencyKey,
-              checkoutSessionId: loadedGroup.checkoutSessionId,
-              expiresAt: loadedGroup.expiresAt.toISOString(),
-              itemCount: loadedGroup.items.length,
-              items: sortedItems,
-            },
-            ...auditMeta,
-          },
-          tx,
-        );
-
-        return mapReservationGroup(loadedGroup);
-      });
+      return await this.prisma.$transaction(run);
     } catch (error: unknown) {
       if (isUniqueViolation(error)) {
         const replayed = await this.tryHandleUniqueConflict(storeId, idempotencyKey, dto, ttlSpec);
@@ -242,6 +107,174 @@ export class ReservationsService {
       }
       throw error;
     }
+  }
+
+  private async createReservationGroupTx(
+    tx: Prisma.TransactionClient,
+    actorId: string | null,
+    storeId: string,
+    dto: CreateReservationGroupDto,
+    idempotencyKey: string,
+    expiresAt: Date,
+    ttlSpec: string,
+    auditMeta: RequestAuditMeta,
+  ): Promise<StockReservationGroupDto> {
+    await acquireReservationIdempotencyLock(tx, storeId, idempotencyKey);
+
+    const existingGroup = await tx.stockReservationGroup.findUnique({
+      where: { storeId_idempotencyKey: { storeId, idempotencyKey } },
+      include: RESERVATION_GROUP_INCLUDE,
+    });
+
+    const resolvedItems = await this.resolveRequestedItems(
+      tx,
+      storeId,
+      dto.items,
+      Boolean(existingGroup),
+    );
+    const sortedItems = resolvedItems
+      .slice()
+      .sort((a, b) => a.inventoryItemId.localeCompare(b.inventoryItemId));
+
+    const requestFingerprint = this.buildRequestFingerprint({
+      storeId,
+      checkoutSessionId: dto.checkoutSessionId ?? null,
+      referenceType: dto.referenceType ?? null,
+      referenceId: dto.referenceId ?? null,
+      ttlSpec,
+      items: sortedItems,
+    });
+
+    if (existingGroup) {
+      if (existingGroup.requestFingerprint !== requestFingerprint) {
+        throw new ConflictException({
+          code: ERROR_CODES.IDEMPOTENCY_CONFLICT,
+          message: 'Idempotency key has already been used with a different reservation payload',
+        });
+      }
+      return mapReservationGroup(existingGroup);
+    }
+
+    if (dto.checkoutSessionId) {
+      await this.assertCheckoutSessionAvailable(tx, storeId, dto.checkoutSessionId);
+    }
+
+    await lockInventoryItemsForUpdate(
+      tx,
+      storeId,
+      sortedItems.map((item) => item.inventoryItemId),
+    );
+
+    // Re-check idempotency after acquiring row locks so concurrent same-key callers that
+    // waited on row locks replay or conflict rather than misreporting INSUFFICIENT_STOCK.
+    const postLockExistingGroup = await tx.stockReservationGroup.findUnique({
+      where: { storeId_idempotencyKey: { storeId, idempotencyKey } },
+      include: RESERVATION_GROUP_INCLUDE,
+    });
+    if (postLockExistingGroup) {
+      if (postLockExistingGroup.requestFingerprint !== requestFingerprint) {
+        throw new ConflictException({
+          code: ERROR_CODES.IDEMPOTENCY_CONFLICT,
+          message: 'Idempotency key has already been used with a different reservation payload',
+        });
+      }
+      return mapReservationGroup(postLockExistingGroup);
+    }
+
+    const inventoryRows = await tx.inventoryItem.findMany({
+      where: {
+        storeId,
+        id: { in: sortedItems.map((item) => item.inventoryItemId) },
+      },
+    });
+    const inventoryMap = new Map(inventoryRows.map((row) => [row.id, row]));
+
+    for (const requested of sortedItems) {
+      const item = inventoryMap.get(requested.inventoryItemId);
+      if (!item) {
+        throw new NotFoundException({
+          code: ERROR_CODES.NOT_FOUND,
+          message: 'Inventory item not found in this store',
+        });
+      }
+
+      if (item.available < requested.quantity) {
+        throw new ConflictException({
+          code: ERROR_CODES.INSUFFICIENT_STOCK,
+          message: `Insufficient available stock for inventory item ${item.id}: requested ${requested.quantity}, available ${item.available}`,
+        });
+      }
+    }
+
+    const createdGroup = await tx.stockReservationGroup.create({
+      data: {
+        storeId,
+        checkoutSessionId: dto.checkoutSessionId ?? null,
+        idempotencyKey,
+        requestFingerprint,
+        referenceType: dto.referenceType ?? null,
+        referenceId: dto.referenceId ?? null,
+        status: StockReservationStatus.active,
+        expiresAt,
+      },
+    });
+
+    for (const requested of sortedItems) {
+      await tx.stockReservation.create({
+        data: {
+          storeId,
+          groupId: createdGroup.id,
+          inventoryItemId: requested.inventoryItemId,
+          checkoutSessionId: dto.checkoutSessionId ?? null,
+          quantity: requested.quantity,
+          status: StockReservationStatus.active,
+          expiresAt,
+        },
+      });
+
+      // `available` is intentionally omitted so DB `BEFORE UPDATE` trigger maintains `on_hand - reserved`.
+      await tx.inventoryItem.update({
+        where: { id: requested.inventoryItemId },
+        data: {
+          reserved: { increment: requested.quantity },
+        },
+      });
+    }
+
+    const loadedGroup = await tx.stockReservationGroup.findFirst({
+      where: { id: createdGroup.id, storeId },
+      include: RESERVATION_GROUP_INCLUDE,
+    });
+    if (!loadedGroup) {
+      throw new NotFoundException({
+        code: ERROR_CODES.NOT_FOUND,
+        message: 'Reservation group could not be loaded after creation',
+      });
+    }
+
+    await this.auditService.record(
+      {
+        storeId,
+        actorId,
+        action: 'inventory_reservation.created',
+        resourceType: 'stock_reservation_group',
+        resourceId: loadedGroup.id,
+        beforeData: null,
+        afterData: {
+          id: loadedGroup.id,
+          status: loadedGroup.status,
+          idempotencyKey: loadedGroup.idempotencyKey,
+          checkoutSessionId: loadedGroup.checkoutSessionId,
+          expiresAt: loadedGroup.expiresAt.toISOString(),
+          itemCount: loadedGroup.items.length,
+          items: sortedItems,
+        },
+        ...auditMeta,
+      },
+      tx,
+    );
+
+    return mapReservationGroup(loadedGroup);
   }
 
   async listReservationGroups(
@@ -294,12 +327,13 @@ export class ReservationsService {
   }
 
   async confirmReservationGroup(
-    actorId: string,
+    actorId: string | null,
     storeId: string,
     groupId: string,
     auditMeta: RequestAuditMeta,
+    existingTx?: Prisma.TransactionClient,
   ): Promise<StockReservationGroupDto> {
-    return this.prisma.$transaction(async (tx) => {
+    return this.runInTransaction(existingTx, async (tx) => {
       await lockReservationGroupForUpdate(tx, storeId, groupId);
 
       const group = await tx.stockReservationGroup.findFirst({
@@ -429,12 +463,13 @@ export class ReservationsService {
   }
 
   async releaseReservationGroup(
-    actorId: string,
+    actorId: string | null,
     storeId: string,
     groupId: string,
     auditMeta: RequestAuditMeta,
+    existingTx?: Prisma.TransactionClient,
   ): Promise<StockReservationGroupDto> {
-    return this.prisma.$transaction(async (tx) => {
+    return this.runInTransaction(existingTx, async (tx) => {
       await lockReservationGroupForUpdate(tx, storeId, groupId);
 
       const group = await tx.stockReservationGroup.findFirst({
@@ -523,15 +558,135 @@ export class ReservationsService {
     });
   }
 
+  /**
+   * Releases any active reservation group bound to a checkout session (no-op if none exists).
+   */
+  async releaseReservationByCheckoutSession(
+    actorId: string | null,
+    storeId: string,
+    checkoutSessionId: string,
+    auditMeta: RequestAuditMeta,
+    existingTx?: Prisma.TransactionClient,
+  ): Promise<StockReservationGroupDto | null> {
+    return this.runInTransaction(existingTx, async (tx) => {
+      const activeGroup = await tx.stockReservationGroup.findFirst({
+        where: {
+          storeId,
+          checkoutSessionId,
+          status: StockReservationStatus.active,
+        },
+        select: { id: true },
+      });
+      if (!activeGroup) {
+        return null;
+      }
+      return this.releaseReservationGroup(actorId, storeId, activeGroup.id, auditMeta, tx);
+    });
+  }
+
+  /**
+   * Expires any active reservation group bound to a checkout session (no-op if none exists)
+   * when that checkout session is transitioning to `expired`.
+   */
+  async expireReservationByCheckoutSession(
+    actorId: string | null,
+    storeId: string,
+    checkoutSessionId: string,
+    auditMeta: RequestAuditMeta,
+    existingTx?: Prisma.TransactionClient,
+  ): Promise<StockReservationGroupDto | null> {
+    return this.runInTransaction(existingTx, async (tx) => {
+      const activeGroup = await tx.stockReservationGroup.findFirst({
+        where: {
+          storeId,
+          checkoutSessionId,
+          status: StockReservationStatus.active,
+        },
+        select: { id: true },
+      });
+      if (!activeGroup) {
+        return null;
+      }
+
+      await lockReservationGroupForUpdate(tx, storeId, activeGroup.id);
+
+      const group = await tx.stockReservationGroup.findFirst({
+        where: { id: activeGroup.id, storeId },
+        include: RESERVATION_GROUP_INCLUDE,
+      });
+      if (!group || group.status !== StockReservationStatus.active) {
+        return group ? mapReservationGroup(group) : null;
+      }
+
+      const activeItems = group.items
+        .filter((line) => line.status === StockReservationStatus.active)
+        .sort((a, b) => a.inventoryItemId.localeCompare(b.inventoryItemId));
+
+      await lockInventoryItemsForUpdate(
+        tx,
+        storeId,
+        activeItems.map((line) => line.inventoryItemId),
+      );
+
+      for (const line of activeItems) {
+        await tx.inventoryItem.update({
+          where: { id: line.inventoryItemId },
+          data: {
+            reserved: { decrement: line.quantity },
+          },
+        });
+      }
+
+      await tx.stockReservation.updateMany({
+        where: { groupId: group.id, status: StockReservationStatus.active },
+        data: { status: StockReservationStatus.expired },
+      });
+
+      const updatedGroup = await tx.stockReservationGroup.update({
+        where: { id: group.id },
+        data: { status: StockReservationStatus.expired },
+        include: RESERVATION_GROUP_INCLUDE,
+      });
+
+      await this.auditService.record(
+        {
+          storeId: group.storeId,
+          actorId,
+          action: 'inventory_reservation.expired',
+          resourceType: 'stock_reservation_group',
+          resourceId: group.id,
+          beforeData: { status: group.status },
+          afterData: {
+            status: updatedGroup.status,
+            expiresAt: updatedGroup.expiresAt.toISOString(),
+            automated: actorId === null,
+          },
+          ...auditMeta,
+        },
+        tx,
+      );
+
+      return mapReservationGroup(updatedGroup);
+    });
+  }
+
   async expireEligibleReservationGroups(
-    actorId: string,
+    actorId: string | null,
     storeId: string,
     dto: ExpireReservationsDto,
     auditMeta: RequestAuditMeta,
+    existingTx?: Prisma.TransactionClient,
   ): Promise<ExpireReservationsResultDto> {
     const limit = dto.limit ?? 50;
     const requestedGroupIds = dto.groupIds ? Array.from(new Set(dto.groupIds)) : undefined;
-    return this.executeExpiryBatch(actorId, storeId, limit, requestedGroupIds, auditMeta);
+    return this.executeExpiryBatch(
+      actorId,
+      storeId,
+      limit,
+      requestedGroupIds,
+      auditMeta,
+      existingTx,
+    );
   }
 
   /**
@@ -554,10 +709,62 @@ export class ReservationsService {
     limit: number,
     requestedGroupIds: string[] | undefined,
     auditMeta: RequestAuditMeta,
+    existingTx?: Prisma.TransactionClient,
   ): Promise<ExpireReservationsResultDto> {
     const now = new Date();
 
-    return this.prisma.$transaction(async (tx) => {
+    return this.runInTransaction(existingTx, async (tx) => {
+      const hasCheckoutDelegate =
+        typeof (tx as { checkoutSession?: { findMany?: unknown; updateMany?: unknown } })
+          .checkoutSession?.updateMany === 'function';
+      const rawClient = tx as unknown as {
+        $queryRaw?: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+      };
+
+      // Canonical lock order across the system: checkout_sessions -> stock_reservation_groups -> inventory_items.
+      // Pre-lock candidate checkout sessions with SKIP LOCKED so concurrent cancel/confirm paths cannot deadlock.
+      let allowedCheckoutIds: Set<string> | undefined;
+      if (hasCheckoutDelegate && typeof rawClient.$queryRaw === 'function') {
+        const candidateGroups = await tx.stockReservationGroup.findMany({
+          where: {
+            ...(storeId ? { storeId } : {}),
+            status: StockReservationStatus.active,
+            expiresAt: { lte: now },
+            ...(requestedGroupIds?.length ? { id: { in: requestedGroupIds } } : {}),
+          },
+          orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
+          take: limit,
+          select: { id: true, checkoutSessionId: true },
+        });
+
+        const checkoutIds = Array.from(
+          new Set(
+            candidateGroups
+              .map((g) => g.checkoutSessionId)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        ).sort();
+
+        if (checkoutIds.length > 0) {
+          const lockedCheckoutRows = await rawClient.$queryRaw`
+            SELECT id
+            FROM public.checkout_sessions
+            WHERE id = ANY(${checkoutIds}::uuid[])
+            ORDER BY id ASC
+            FOR UPDATE SKIP LOCKED
+          `;
+          if (Array.isArray(lockedCheckoutRows)) {
+            allowedCheckoutIds = new Set(
+              lockedCheckoutRows
+                .map((r) =>
+                  typeof r === 'object' && r !== null ? (r as { id?: unknown }).id : null,
+                )
+                .filter((id): id is string => typeof id === 'string'),
+            );
+          }
+        }
+      }
+
       const eligibleIds = await this.findAndLockExpirableGroupIds(
         tx,
         storeId,
@@ -567,14 +774,23 @@ export class ReservationsService {
       );
 
       if (eligibleIds.length === 0) {
+        const expiredDetachedCheckoutCount = await this.expireDetachedOverdueCheckoutSessions(
+          tx,
+          actorId,
+          storeId,
+          now,
+          limit,
+          auditMeta,
+        );
         return {
           expiredGroupCount: 0,
           expiredGroupIds: [],
           groups: [],
+          expiredDetachedCheckoutCount,
         };
       }
 
-      const groups = await tx.stockReservationGroup.findMany({
+      const fetchedGroups = await tx.stockReservationGroup.findMany({
         where: {
           ...(storeId ? { storeId } : {}),
           id: { in: eligibleIds },
@@ -585,11 +801,26 @@ export class ReservationsService {
         orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
       });
 
+      const groups = allowedCheckoutIds
+        ? fetchedGroups.filter(
+            (g) => !g.checkoutSessionId || allowedCheckoutIds!.has(g.checkoutSessionId),
+          )
+        : fetchedGroups;
+
       if (groups.length === 0) {
+        const expiredDetachedCheckoutCount = await this.expireDetachedOverdueCheckoutSessions(
+          tx,
+          actorId,
+          storeId,
+          now,
+          limit,
+          auditMeta,
+        );
         return {
           expiredGroupCount: 0,
           expiredGroupIds: [],
           groups: [],
+          expiredDetachedCheckoutCount,
         };
       }
 
@@ -637,6 +868,33 @@ export class ReservationsService {
         data: { status: StockReservationStatus.expired },
       });
 
+      const expiredCheckoutSessionIds = Array.from(
+        new Set(
+          groups.map((group) => group.checkoutSessionId).filter((id): id is string => Boolean(id)),
+        ),
+      );
+      if (
+        expiredCheckoutSessionIds.length > 0 &&
+        typeof (tx as { checkoutSession?: { updateMany?: unknown } }).checkoutSession
+          ?.updateMany === 'function'
+      ) {
+        await tx.checkoutSession.updateMany({
+          where: {
+            id: { in: expiredCheckoutSessionIds },
+            status: CheckoutSessionStatus.open,
+          },
+          data: { status: CheckoutSessionStatus.expired },
+        });
+      }
+      const expiredDetachedCheckoutCount = await this.expireDetachedOverdueCheckoutSessions(
+        tx,
+        actorId,
+        storeId,
+        now,
+        limit,
+        auditMeta,
+      );
+
       const updatedGroups = await tx.stockReservationGroup.findMany({
         where: {
           ...(storeId ? { storeId } : {}),
@@ -670,8 +928,133 @@ export class ReservationsService {
         expiredGroupCount: updatedGroups.length,
         expiredGroupIds: updatedGroups.map((g) => g.id),
         groups: updatedGroups.map(mapReservationGroup),
+        expiredDetachedCheckoutCount,
       };
     });
+  }
+
+  private runInTransaction<T>(
+    existingTx: Prisma.TransactionClient | undefined,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return existingTx ? fn(existingTx) : this.prisma.$transaction(fn);
+  }
+
+  private async expireDetachedOverdueCheckoutSessions(
+    tx: Prisma.TransactionClient,
+    actorId: string | null,
+    storeId: string | null,
+    now: Date,
+    limit: number,
+    auditMeta: RequestAuditMeta,
+  ): Promise<number> {
+    // Also expire bounded batches of overdue open checkout sessions without active reservation groups (e.g. untracked items).
+    if (
+      typeof (tx as { checkoutSession?: { updateMany?: unknown } }).checkoutSession?.updateMany !==
+      'function'
+    ) {
+      return 0;
+    }
+
+    const rawClient = tx as unknown as {
+      $queryRaw?: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+    };
+
+    if (typeof rawClient.$queryRaw === 'function') {
+      const lockedRows = storeId
+        ? await rawClient.$queryRaw`
+            SELECT cs.id, cs.store_id
+            FROM public.checkout_sessions cs
+            WHERE cs.store_id = ${storeId}::uuid
+              AND cs.status = 'open'::public.checkout_session_status
+              AND cs.expires_at <= ${now}
+              AND NOT EXISTS (
+                SELECT 1
+                FROM public.stock_reservation_groups g
+                WHERE g.checkout_session_id = cs.id
+                  AND g.status = 'active'::public.stock_reservation_status
+              )
+            ORDER BY cs.expires_at ASC
+            LIMIT ${limit}
+            FOR UPDATE SKIP LOCKED
+          `
+        : await rawClient.$queryRaw`
+            SELECT cs.id, cs.store_id
+            FROM public.checkout_sessions cs
+            WHERE cs.status = 'open'::public.checkout_session_status
+              AND cs.expires_at <= ${now}
+              AND NOT EXISTS (
+                SELECT 1
+                FROM public.stock_reservation_groups g
+                WHERE g.checkout_session_id = cs.id
+                  AND g.status = 'active'::public.stock_reservation_status
+              )
+            ORDER BY cs.expires_at ASC
+            LIMIT ${limit}
+            FOR UPDATE SKIP LOCKED
+          `;
+
+      if (Array.isArray(lockedRows)) {
+        const targets = lockedRows
+          .map((r) => {
+            if (typeof r !== 'object' || r === null) return null;
+            const id = (r as { id?: unknown }).id;
+            const rowStoreId = (r as { store_id?: unknown }).store_id;
+            return typeof id === 'string'
+              ? { id, storeId: typeof rowStoreId === 'string' ? rowStoreId : storeId }
+              : null;
+          })
+          .filter((item): item is { id: string; storeId: string | null } => item !== null);
+
+        if (targets.length === 0) {
+          return 0;
+        }
+
+        const updated = await tx.checkoutSession.updateMany({
+          where: {
+            id: { in: targets.map((t) => t.id) },
+            status: CheckoutSessionStatus.open,
+          },
+          data: { status: CheckoutSessionStatus.expired },
+        });
+
+        if (updated.count > 0) {
+          for (const target of targets) {
+            await this.auditService.record(
+              {
+                storeId: target.storeId,
+                actorId,
+                action: 'checkout.expired',
+                resourceType: 'checkout_session',
+                resourceId: target.id,
+                beforeData: { status: CheckoutSessionStatus.open },
+                afterData: {
+                  status: CheckoutSessionStatus.expired,
+                  automated: actorId === null,
+                },
+                ...auditMeta,
+              },
+              tx,
+            );
+          }
+        }
+
+        return updated.count;
+      }
+    }
+
+    const updated = await tx.checkoutSession.updateMany({
+      where: {
+        ...(storeId ? { storeId } : {}),
+        status: CheckoutSessionStatus.open,
+        expiresAt: { lte: now },
+        stockReservationGroups: {
+          none: { status: StockReservationStatus.active },
+        },
+      },
+      data: { status: CheckoutSessionStatus.expired },
+    });
+    return updated.count;
   }
 
   private resolveConfirmationMovementReference(group: {

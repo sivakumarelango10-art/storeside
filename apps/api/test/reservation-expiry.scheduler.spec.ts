@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { StockReservationStatus } from '@prisma/client';
+import { CheckoutSessionStatus, StockReservationStatus } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateEnv, ValidatedEnv } from '../src/config/env.validation';
@@ -55,6 +55,15 @@ interface MockReservationLine {
   updatedAt: Date;
 }
 
+interface MockCheckoutSession {
+  id: string;
+  storeId: string;
+  status: CheckoutSessionStatus;
+  expiresAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 /**
  * Stateful in-memory Prisma double that simulates `FOR UPDATE SKIP LOCKED` across concurrent
  * transactions, trigger-maintained `available = on_hand - reserved`, and transactional rollback.
@@ -64,8 +73,10 @@ function createExpiryTestPrisma() {
   const inventoryItems = new Map<string, MockInventoryItem>();
   const groups = new Map<string, MockReservationGroup>();
   const lines = new Map<string, MockReservationLine>();
+  const checkoutSessions = new Map<string, MockCheckoutSession>();
   const auditLogs: Array<Record<string, unknown>> = [];
   const lockedGroupIds = new Set<string>();
+  const lockedCheckoutIds = new Set<string>();
   let failNextBatch = false;
 
   const syncItem = (row: MockInventoryItem): MockInventoryItem => {
@@ -109,12 +120,13 @@ function createExpiryTestPrisma() {
     expiresAt: Date,
     itemId: string,
     quantity: number,
+    checkoutSessionId: string | null = null,
   ) => {
     const now = new Date();
     groups.set(id, {
       id,
       storeId,
-      checkoutSessionId: null,
+      checkoutSessionId,
       idempotencyKey: `idem-${id}`,
       requestFingerprint: `fp-${id}`,
       referenceType: null,
@@ -131,7 +143,7 @@ function createExpiryTestPrisma() {
       storeId,
       groupId: id,
       inventoryItemId: itemId,
-      checkoutSessionId: null,
+      checkoutSessionId,
       quantity,
       status,
       expiresAt,
@@ -142,10 +154,35 @@ function createExpiryTestPrisma() {
     });
   };
 
-  const makeTxClient = (txLockedGroups: Set<string>, delayMs = 0) => ({
+  const addCheckoutSession = (
+    id: string,
+    storeId: string,
+    status: CheckoutSessionStatus,
+    expiresAt: Date,
+  ) => {
+    const now = new Date();
+    checkoutSessions.set(id, {
+      id,
+      storeId,
+      status,
+      expiresAt,
+      createdAt: now,
+      updatedAt: now,
+    });
+  };
+
+  const makeTxClient = (
+    txLockedGroups: Set<string>,
+    txLockedCheckouts: Set<string>,
+    delayMs = 0,
+  ) => ({
     $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const sql = strings.join(' ');
-      if (sql.includes('stock_reservation_groups') && sql.includes('SKIP LOCKED')) {
+      if (
+        !sql.includes('FROM public.checkout_sessions') &&
+        sql.includes('stock_reservation_groups') &&
+        sql.includes('SKIP LOCKED')
+      ) {
         const now = values[0] as Date;
         const limit = values[1] as number;
         const picked = Array.from(groups.values())
@@ -167,12 +204,71 @@ function createExpiryTestPrisma() {
         }
         return picked.map((g) => ({ id: g.id }));
       }
+      if (sql.includes('public.checkout_sessions') && sql.includes('ANY(')) {
+        const ids = values[0] as string[];
+        const picked = Array.from(checkoutSessions.values())
+          .filter((cs) => ids.includes(cs.id) && !lockedCheckoutIds.has(cs.id))
+          .sort((a, b) => a.id.localeCompare(b.id));
+        for (const cs of picked) {
+          lockedCheckoutIds.add(cs.id);
+          txLockedCheckouts.add(cs.id);
+        }
+        return picked.map((cs) => ({ id: cs.id }));
+      }
+      if (sql.includes('public.checkout_sessions') && sql.includes('SKIP LOCKED')) {
+        const hasStore = sql.includes('cs.store_id =');
+        const now = (hasStore ? values[1] : values[0]) as Date;
+        const limit = (hasStore ? values[2] : values[1]) as number;
+        const picked = Array.from(checkoutSessions.values())
+          .filter(
+            (cs) =>
+              cs.status === CheckoutSessionStatus.open &&
+              cs.expiresAt.getTime() <= now.getTime() &&
+              !lockedCheckoutIds.has(cs.id) &&
+              !Array.from(groups.values()).some(
+                (g) => g.checkoutSessionId === cs.id && g.status === StockReservationStatus.active,
+              ),
+          )
+          .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime() || a.id.localeCompare(b.id))
+          .slice(0, limit);
+
+        for (const cs of picked) {
+          lockedCheckoutIds.add(cs.id);
+          txLockedCheckouts.add(cs.id);
+        }
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+        return picked.map((cs) => ({ id: cs.id, store_id: cs.storeId }));
+      }
       return [];
     },
-    stockReservationGroup: {
+    checkoutSession: {
       findMany: async ({ where }: { where: Record<string, unknown> }) => {
         const idIn = (where['id'] as { in?: string[] } | undefined)?.in;
-        return Array.from(groups.values())
+        return Array.from(checkoutSessions.values()).filter((cs) => !idIn || idIn.includes(cs.id));
+      },
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id?: { in: string[] }; status?: CheckoutSessionStatus };
+        data: Partial<MockCheckoutSession>;
+      }) => {
+        let count = 0;
+        for (const [id, cs] of checkoutSessions.entries()) {
+          if (where.id?.in && !where.id.in.includes(id)) continue;
+          if (where.status && cs.status !== where.status) continue;
+          checkoutSessions.set(id, { ...cs, ...data, updatedAt: new Date() });
+          count += 1;
+        }
+        return { count };
+      },
+    },
+    stockReservationGroup: {
+      findMany: async ({ where, take }: { where: Record<string, unknown>; take?: number }) => {
+        const idIn = (where['id'] as { in?: string[] } | undefined)?.in;
+        const rows = Array.from(groups.values())
           .filter((g) => {
             if (idIn && !idIn.includes(g.id)) return false;
             if (where['status'] && g.status !== where['status']) return false;
@@ -180,6 +276,7 @@ function createExpiryTestPrisma() {
           })
           .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime() || a.id.localeCompare(b.id))
           .map(hydrateGroup);
+        return typeof take === 'number' ? rows.slice(0, take) : rows;
       },
       updateMany: async ({
         where,
@@ -249,15 +346,19 @@ function createExpiryTestPrisma() {
       isConfigured: () => true,
       $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
         const txLockedGroups = new Set<string>();
+        const txLockedCheckouts = new Set<string>();
         const snapItems = new Map(
           Array.from(inventoryItems.entries()).map(([k, v]) => [k, { ...v }]),
         );
         const snapGroups = new Map(Array.from(groups.entries()).map(([k, v]) => [k, { ...v }]));
         const snapLines = new Map(Array.from(lines.entries()).map(([k, v]) => [k, { ...v }]));
+        const snapCheckouts = new Map(
+          Array.from(checkoutSessions.entries()).map(([k, v]) => [k, { ...v }]),
+        );
         const snapAuditsLen = auditLogs.length;
 
         try {
-          return await fn(makeTxClient(txLockedGroups, delayMs));
+          return await fn(makeTxClient(txLockedGroups, txLockedCheckouts, delayMs));
         } catch (err) {
           inventoryItems.clear();
           snapItems.forEach((v, k) => inventoryItems.set(k, v));
@@ -265,10 +366,13 @@ function createExpiryTestPrisma() {
           snapGroups.forEach((v, k) => groups.set(k, v));
           lines.clear();
           snapLines.forEach((v, k) => lines.set(k, v));
+          checkoutSessions.clear();
+          snapCheckouts.forEach((v, k) => checkoutSessions.set(k, v));
           auditLogs.length = snapAuditsLen;
           throw err;
         } finally {
           txLockedGroups.forEach((id) => lockedGroupIds.delete(id));
+          txLockedCheckouts.forEach((id) => lockedCheckoutIds.delete(id));
         }
       },
     }) as unknown as PrismaService;
@@ -277,9 +381,11 @@ function createExpiryTestPrisma() {
     inventoryItems,
     groups,
     lines,
+    checkoutSessions,
     auditLogs,
     addItem,
     addGroup,
+    addCheckoutSession,
     makePrismaInstance,
     triggerNextBatchFailure: () => {
       failNextBatch = true;
@@ -339,6 +445,7 @@ describe('Module 5: Automatic ReservationExpiryScheduler', () => {
       skipped: false,
       batchesProcessed: 3,
       expiredGroupCount: 5,
+      expiredDetachedCheckoutCount: 0,
       failed: false,
     });
 
@@ -362,6 +469,7 @@ describe('Module 5: Automatic ReservationExpiryScheduler', () => {
       skipped: false,
       batchesProcessed: 1,
       expiredGroupCount: 0,
+      expiredDetachedCheckoutCount: 0,
       failed: false,
     });
     expect(db.inventoryItems.get(itemA)?.reserved).toBe(6);
@@ -439,6 +547,7 @@ describe('Module 5: Automatic ReservationExpiryScheduler', () => {
       skipped: false,
       batchesProcessed: 1,
       expiredGroupCount: 2,
+      expiredDetachedCheckoutCount: 0,
       failed: true,
     });
     // Batch 1 committed cleanly; batch 2 rolled back completely leaving g3 active with reserved=2
@@ -453,6 +562,7 @@ describe('Module 5: Automatic ReservationExpiryScheduler', () => {
       skipped: false,
       batchesProcessed: 1,
       expiredGroupCount: 1,
+      expiredDetachedCheckoutCount: 0,
       failed: false,
     });
     expect(db.groups.get('g3')?.status).toBe(StockReservationStatus.expired);
@@ -477,6 +587,7 @@ describe('Module 5: Automatic ReservationExpiryScheduler', () => {
       reason: 'database_not_configured',
       batchesProcessed: 0,
       expiredGroupCount: 0,
+      expiredDetachedCheckoutCount: 0,
       failed: false,
     });
 
@@ -538,5 +649,157 @@ describe('Module 5: Automatic ReservationExpiryScheduler', () => {
     await destroyPromise;
     expect(destroyResolved).toBe(true);
     expect(db.inventoryItems.get(itemA)?.reserved).toBe(0);
+  });
+
+  it('processes multiple bounded batches of overdue detached checkout sessions even when zero reservation groups are expired', async () => {
+    const db = createExpiryTestPrisma();
+    const past = (sec: number) => new Date(Date.now() - sec * 1000);
+    const future = new Date(Date.now() + 300_000);
+
+    // 5 overdue untracked/detached open sessions across stores (batchSize=2 -> 3 batches: 2+2+1)
+    db.addCheckoutSession('cs-1', STORE_A, CheckoutSessionStatus.open, past(50));
+    db.addCheckoutSession('cs-2', STORE_B, CheckoutSessionStatus.open, past(40));
+    db.addCheckoutSession('cs-3', STORE_A, CheckoutSessionStatus.open, past(30));
+    db.addCheckoutSession('cs-4', STORE_B, CheckoutSessionStatus.open, past(20));
+    db.addCheckoutSession('cs-5', STORE_A, CheckoutSessionStatus.open, past(10));
+
+    // Protected checkout sessions: unexpired, completed, cancelled, and overdue open WITH active reservation group
+    db.addCheckoutSession('cs-future', STORE_A, CheckoutSessionStatus.open, future);
+    db.addCheckoutSession('cs-completed', STORE_A, CheckoutSessionStatus.completed, past(100));
+    db.addCheckoutSession('cs-cancelled', STORE_B, CheckoutSessionStatus.cancelled, past(100));
+    db.addCheckoutSession('cs-has-active-group', STORE_A, CheckoutSessionStatus.open, past(100));
+    const itemA = '80000000-0000-4000-8000-000000000001';
+    db.addItem(itemA, STORE_A, 10, 2);
+    db.addGroup(
+      'g-future-linked',
+      STORE_A,
+      StockReservationStatus.active,
+      future,
+      itemA,
+      2,
+      'cs-has-active-group',
+    );
+
+    const prisma = db.makePrismaInstance();
+    const service = new ReservationsService(prisma, new AuditService(prisma));
+    const scheduler = new ReservationExpiryScheduler(
+      makeConfig({ RESERVATION_EXPIRY_BATCH_SIZE: 2, RESERVATION_EXPIRY_MAX_BATCHES_PER_RUN: 10 }),
+      prisma,
+      service,
+    );
+
+    const summary = await scheduler.runSweep();
+    expect(summary).toEqual({
+      skipped: false,
+      batchesProcessed: 3,
+      expiredGroupCount: 0,
+      expiredDetachedCheckoutCount: 5,
+      failed: false,
+    });
+
+    for (const id of ['cs-1', 'cs-2', 'cs-3', 'cs-4', 'cs-5']) {
+      expect(db.checkoutSessions.get(id)?.status).toBe(CheckoutSessionStatus.expired);
+    }
+    expect(db.checkoutSessions.get('cs-future')?.status).toBe(CheckoutSessionStatus.open);
+    expect(db.checkoutSessions.get('cs-completed')?.status).toBe(CheckoutSessionStatus.completed);
+    expect(db.checkoutSessions.get('cs-cancelled')?.status).toBe(CheckoutSessionStatus.cancelled);
+    expect(db.checkoutSessions.get('cs-has-active-group')?.status).toBe(CheckoutSessionStatus.open);
+    expect(db.auditLogs.filter((a) => a['action'] === 'checkout.expired')).toHaveLength(5);
+  });
+
+  it('coordinates multiple scheduler instances concurrently across detached overdue checkout sessions via SKIP LOCKED', async () => {
+    const db = createExpiryTestPrisma();
+    const past = (sec: number) => new Date(Date.now() - sec * 1000);
+
+    for (let i = 1; i <= 6; i += 1) {
+      db.addCheckoutSession(`cs-conc-${i}`, STORE_A, CheckoutSessionStatus.open, past(i * 10));
+    }
+
+    const prismaA = db.makePrismaInstance(25);
+    const prismaB = db.makePrismaInstance(25);
+    const serviceA = new ReservationsService(prismaA, new AuditService(prismaA));
+    const serviceB = new ReservationsService(prismaB, new AuditService(prismaB));
+    const config = makeConfig({
+      RESERVATION_EXPIRY_BATCH_SIZE: 2,
+      RESERVATION_EXPIRY_MAX_BATCHES_PER_RUN: 10,
+    });
+
+    const schedulerA = new ReservationExpiryScheduler(config, prismaA, serviceA);
+    const schedulerB = new ReservationExpiryScheduler(config, prismaB, serviceB);
+
+    const [workerA, workerB] = await Promise.all([schedulerA.runSweep(), schedulerB.runSweep()]);
+    expect(workerA.failed).toBe(false);
+    expect(workerB.failed).toBe(false);
+    expect(workerA.expiredDetachedCheckoutCount + workerB.expiredDetachedCheckoutCount).toBe(6);
+
+    for (let i = 1; i <= 6; i += 1) {
+      expect(db.checkoutSessions.get(`cs-conc-${i}`)?.status).toBe(CheckoutSessionStatus.expired);
+    }
+    expect(db.auditLogs.filter((a) => a['action'] === 'checkout.expired')).toHaveLength(6);
+  });
+
+  it('halts multi-batch detached expiry cleanly on shutdown while awaiting in-flight batch', async () => {
+    const db = createExpiryTestPrisma();
+    const past = (sec: number) => new Date(Date.now() - sec * 1000);
+
+    for (let i = 1; i <= 4; i += 1) {
+      db.addCheckoutSession(`cs-sd-${i}`, STORE_A, CheckoutSessionStatus.open, past(50 - i * 10));
+    }
+
+    let notifyBatch1Started!: () => void;
+    const batch1Started = new Promise<void>((resolve) => {
+      notifyBatch1Started = resolve;
+    });
+    let releaseBatch1!: () => void;
+    const batch1Gate = new Promise<void>((resolve) => {
+      releaseBatch1 = resolve;
+    });
+
+    const prisma = db.makePrismaInstance();
+    const service = new ReservationsService(prisma, new AuditService(prisma));
+    const origBatch = service.expireExpiredReservationGroupsBatch.bind(service);
+    let callCount = 0;
+    vi.spyOn(service, 'expireExpiredReservationGroupsBatch').mockImplementation(async (size) => {
+      callCount += 1;
+      if (callCount === 1) {
+        notifyBatch1Started();
+        await batch1Gate;
+      }
+      return origBatch(size);
+    });
+
+    const scheduler = new ReservationExpiryScheduler(
+      makeConfig({ RESERVATION_EXPIRY_BATCH_SIZE: 2, RESERVATION_EXPIRY_MAX_BATCHES_PER_RUN: 10 }),
+      prisma,
+      service,
+    );
+
+    const sweepPromise = scheduler.runSweep();
+    await batch1Started;
+
+    let destroyResolved = false;
+    const destroyPromise = scheduler.onModuleDestroy().then(() => {
+      destroyResolved = true;
+    });
+
+    await Promise.resolve();
+    expect(destroyResolved).toBe(false);
+
+    releaseBatch1();
+    const [sweepSummary] = await Promise.all([sweepPromise, destroyPromise]);
+
+    expect(destroyResolved).toBe(true);
+    expect(sweepSummary).toEqual({
+      skipped: false,
+      batchesProcessed: 1,
+      expiredGroupCount: 0,
+      expiredDetachedCheckoutCount: 2,
+      failed: false,
+    });
+    expect(callCount).toBe(1);
+    expect(db.checkoutSessions.get('cs-sd-1')?.status).toBe(CheckoutSessionStatus.expired);
+    expect(db.checkoutSessions.get('cs-sd-2')?.status).toBe(CheckoutSessionStatus.expired);
+    expect(db.checkoutSessions.get('cs-sd-3')?.status).toBe(CheckoutSessionStatus.open);
+    expect(db.checkoutSessions.get('cs-sd-4')?.status).toBe(CheckoutSessionStatus.open);
   });
 });
