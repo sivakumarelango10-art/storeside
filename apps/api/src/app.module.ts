@@ -9,8 +9,11 @@ import { validateEnv } from './config/env.validation';
 import { PrismaModule } from './database/prisma.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { CategoriesModule } from './modules/categories/categories.module';
 import { HealthModule } from './modules/health/health.module';
+import { ProductsModule } from './modules/products/products.module';
 import { StaffModule } from './modules/staff/staff.module';
+import { StorefrontModule } from './modules/storefront/storefront.module';
 import { StoresModule } from './modules/stores/stores.module';
 import { SupabaseModule } from './modules/supabase/supabase.module';
 
@@ -29,6 +32,9 @@ import { SupabaseModule } from './modules/supabase/supabase.module';
     AuthModule,
     StoresModule,
     StaffModule,
+    CategoriesModule,
+    ProductsModule,
+    StorefrontModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

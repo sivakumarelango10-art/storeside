@@ -30,8 +30,8 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8');
   const seedSql = readFileSync(SEED_PATH, 'utf8');
 
-  it('has all 10 ordered SQL migration files', () => {
-    expect(migrations.length).toBe(10);
+  it('has all 11 ordered SQL migration files', () => {
+    expect(migrations.length).toBe(11);
     expect(migrations.map((m) => m.file)).toEqual([
       '202612020001_extensions_and_enums.sql',
       '202612020002_identity_and_tenancy.sql',
@@ -43,6 +43,7 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       '202612020008_coupons_and_subscriptions.sql',
       '202612020009_audit_notifications_and_outbox.sql',
       '202612020010_rls_policies_and_helpers.sql',
+      '202612040011_storage_product_media_bucket.sql',
     ]);
   });
 
@@ -163,5 +164,29 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
     await expect(prisma.onModuleInit()).resolves.toBeUndefined();
     await expect(prisma.ping()).resolves.toBe(false);
     await expect(prisma.onModuleDestroy()).resolves.toBeUndefined();
+  });
+
+  it('enforces signed-upload-only writes and denies anonymous listing on product-media Storage bucket', () => {
+    const rawStorageMigration =
+      migrations.find((m) => m.file === '202612040011_storage_product_media_bucket.sql')?.sql ?? '';
+    const storageMigration = stripSqlComments(rawStorageMigration);
+
+    expect(storageMigration).not.toEqual('');
+    expect(storageMigration.toLowerCase()).not.toContain('alter table storage.objects');
+    expect(storageMigration.toLowerCase()).not.toContain('for select to anon');
+    expect(storageMigration).toContain("'product-media'");
+    expect(storageMigration).toContain('5242880');
+    expect(storageMigration).toContain('create policy product_media_bucket_select_member');
+    expect(storageMigration).toContain('private.is_store_member');
+    expect(storageMigration).toContain('private.is_platform_admin');
+
+    // Direct INSERT, UPDATE, and DELETE policies must NOT exist; uploads/deletes go via backend signed URLs / admin client
+    const directWritePolicies = storageMigration
+      .split(';')
+      .filter((stmt) => /create policy[\s\S]*for (insert|update|delete|all)\b/i.test(stmt));
+    expect(directWritePolicies).toHaveLength(0);
+    expect(storageMigration).not.toContain('create policy product_media_bucket_insert_member');
+    expect(storageMigration).not.toContain('create policy product_media_bucket_update_member');
+    expect(storageMigration).not.toContain('create policy product_media_bucket_delete_member');
   });
 });
