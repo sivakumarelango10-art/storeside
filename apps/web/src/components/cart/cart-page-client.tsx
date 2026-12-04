@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import {
   ArrowLeft,
-  CheckCircle2,
+  ArrowRight,
   Heart,
   Leaf,
   Minus,
@@ -14,38 +14,29 @@ import {
   ShoppingBag,
   Trash2,
 } from "lucide-react";
+import { calculateOrderTotals } from "@/lib/checkout";
 import { formatCurrencyFromCents } from "@/lib/format";
 import { useStorefront } from "@/components/providers/storefront-provider";
 import { Breadcrumbs } from "@/components/ui/breadcrumbs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { OrderTotalsBreakdown } from "@/components/checkout/order-totals-breakdown";
 
-const FREE_SHIPPING_THRESHOLD_CENTS = 7500;
-const FLAT_SHIPPING_CENTS = 600;
-
-/** Interactive shopping cart page with quantity updates, removal, and UI-only checkout preview. */
+/** Interactive shopping cart page with quantity updates, removal, and checkout link. */
 export function CartPageClient() {
   const {
     isHydrated,
     bagItems,
     totalBagCount,
-    bagSubtotalCents,
     updateBagQuantity,
     removeFromBag,
     clearBag,
     wishlistCount,
   } = useStorefront();
 
-  const [checkoutNoticeOpen, setCheckoutNoticeOpen] = React.useState(false);
-
-  const qualifiesFreeShipping =
-    bagSubtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS;
-  const estimatedShippingCents =
-    bagItems.length === 0 || qualifiesFreeShipping ? 0 : FLAT_SHIPPING_CENTS;
-  const estimatedOrderTotalCents = bagSubtotalCents + estimatedShippingCents;
-  const remainingForFreeShippingCents = Math.max(
-    0,
-    FREE_SHIPPING_THRESHOLD_CENTS - bagSubtotalCents
+  const totals = React.useMemo(
+    () => calculateOrderTotals(bagItems),
+    [bagItems]
   );
 
   return (
@@ -131,9 +122,9 @@ export function CartPageClient() {
             <div className="flex items-center justify-between rounded-2xl border border-[#cfe0d4] bg-surface-sage px-4 py-3 text-xs font-medium text-pine">
               <span className="inline-flex items-center gap-2">
                 <Leaf className="h-4 w-4 shrink-0" aria-hidden="true" />
-                {qualifiesFreeShipping
+                {totals.qualifiesFreeShipping
                   ? "Your order qualifies for free plastic-free carbon-measured shipping."
-                  : `Add ${formatCurrencyFromCents(remainingForFreeShippingCents)} more for free plastic-free shipping.`}
+                  : `Add ${formatCurrencyFromCents(totals.remainingForFreeShippingCents)} more for free plastic-free shipping.`}
               </span>
             </div>
 
@@ -243,66 +234,42 @@ export function CartPageClient() {
           </section>
 
           {/* Order Summary Sidebar */}
-          <aside
-            aria-label="Order summary"
-            className="lg:col-span-4"
-          >
+          <aside aria-label="Order summary" className="lg:col-span-4">
             <div className="sticky top-24 rounded-3xl border border-linen bg-surface/75 p-6">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-xl font-semibold text-ink">
                   Order Summary
                 </h2>
-                <Badge variant="neutral">UI Preview</Badge>
+                <Badge variant="neutral">Live Cart</Badge>
               </div>
 
-              <dl className="mt-5 space-y-3 border-t border-linen pt-4 text-sm">
-                <div className="flex items-center justify-between">
-                  <dt className="text-ink-secondary">
-                    Subtotal ({totalBagCount}{" "}
-                    {totalBagCount === 1 ? "item" : "items"})
-                  </dt>
-                  <dd className="font-mono font-semibold text-ink">
-                    {formatCurrencyFromCents(bagSubtotalCents)}
-                  </dd>
-                </div>
+              <div className="mt-5">
+                <OrderTotalsBreakdown
+                  totals={totals}
+                  payableLabel="Estimated Order Total"
+                />
+              </div>
 
-                <div className="flex items-center justify-between">
-                  <dt className="text-ink-secondary">
-                    Plastic-Free Shipping (Est.)
-                  </dt>
-                  <dd className="font-mono font-semibold text-pine">
-                    {estimatedShippingCents === 0
-                      ? "Free"
-                      : formatCurrencyFromCents(estimatedShippingCents)}
-                  </dd>
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <dt className="text-ink-secondary">Estimated Tax</dt>
-                  <dd className="text-xs text-ink-muted">
-                    Calculated at checkout
-                  </dd>
-                </div>
-
-                <div className="flex items-center justify-between border-t border-linen pt-4 text-base">
-                  <dt className="font-semibold text-ink">
-                    Estimated Order Total
-                  </dt>
-                  <dd className="font-mono text-xl font-semibold text-ink">
-                    {formatCurrencyFromCents(estimatedOrderTotalCents)}
-                  </dd>
-                </div>
-              </dl>
+              {totals.remainingForBundleDiscountCents > 0 ? (
+                <p className="mt-4 rounded-xl border border-linen bg-white px-3.5 py-2.5 text-xs text-ink-secondary">
+                  Add{" "}
+                  <span className="font-mono font-semibold text-pine">
+                    {formatCurrencyFromCents(
+                      totals.remainingForBundleDiscountCents
+                    )}
+                  </span>{" "}
+                  more for the 10% Studio Eco-Bundle discount.
+                </p>
+              ) : null}
 
               <div className="mt-6 space-y-3">
-                <Button
-                  variant="primary"
-                  size="lg"
-                  className="w-full"
-                  onClick={() => setCheckoutNoticeOpen((open) => !open)}
+                <Link
+                  href="/checkout"
+                  className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-pine px-7 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-pine-hover"
                 >
                   Proceed to Checkout
-                </Button>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
 
                 <Link
                   href="/products"
@@ -311,23 +278,6 @@ export function CartPageClient() {
                   Continue Shopping
                 </Link>
               </div>
-
-              {checkoutNoticeOpen ? (
-                <div
-                  role="status"
-                  className="mt-4 rounded-2xl border border-[#cfe0d4] bg-white p-4 text-xs leading-relaxed text-ink-secondary"
-                >
-                  <p className="flex items-center gap-1.5 font-semibold text-pine">
-                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                    UI-Only Checkout Flow
-                  </p>
-                  <p className="mt-1">
-                    Server-side price validation, stock reservations, and
-                    payment processing connect in the backend integration phase.
-                    No payment was processed.
-                  </p>
-                </div>
-              ) : null}
 
               <p className="mt-5 flex items-center gap-2 text-xs text-ink-muted">
                 <ShieldCheck

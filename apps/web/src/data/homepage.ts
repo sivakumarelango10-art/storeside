@@ -35,9 +35,9 @@ export const DEMO_ANNOUNCEMENT = {
 
 export const NAV_LINKS = [
   { label: "Shop All", href: "/products" },
+  { label: "Stores", href: "/stores" },
   { label: "Categories", href: "/#categories" },
   { label: "Collections", href: "/#collections" },
-  { label: "Independent Sellers", href: "/#sellers" },
   { label: "Sustainability", href: "/#sustainability" },
 ] as const;
 
@@ -247,7 +247,9 @@ export const FOOTER_COLUMNS: readonly FooterColumn[] = [
   {
     heading: "Independent Sellers",
     links: [
-      { label: "Explore Maker Stores", href: "/#sellers" },
+      { label: "Discover Stores", href: "/stores" },
+      { label: "Seller Dashboard", href: "/seller/dashboard" },
+      { label: "Platform Admin", href: "/admin/dashboard" },
       { label: "Open Your Storefront", href: "/#newsletter" },
       { label: "Trending Collections", href: "/#collections" },
       { label: "Transparent Pricing", href: "/#sustainability" },
@@ -265,10 +267,11 @@ export const FOOTER_COLUMNS: readonly FooterColumn[] = [
   {
     heading: "Customer Care",
     links: [
+      { label: "Customer Account", href: "/account" },
+      { label: "Demo Order History", href: "/account/orders" },
       { label: "Shopping Cart", href: "/cart" },
       { label: "Saved Wishlist", href: "/wishlist" },
-      { label: "Shipping & Delivery", href: "/#sustainability" },
-      { label: "Contact StoreSide", href: "/#newsletter" },
+      { label: "Log In / Sign Up", href: "/login" },
     ],
   },
 ];

@@ -1,11 +1,27 @@
 "use client";
 
 import * as React from "react";
+import {
+  DEFAULT_DEMO_ADDRESSES,
+  DEFAULT_DEMO_ORDERS,
+  DEFAULT_DEMO_PROFILE,
+} from "@/data/account";
 import { CATALOG_PRODUCTS } from "@/data/catalog";
+import type {
+  AddressFormValues,
+  CustomerProfile,
+  DemoOrderRecord,
+  SavedAddress,
+} from "@/types/account";
 import type { CategorySlug, Product } from "@/types/catalog";
+import type { DemoOrderConfirmation } from "@/types/checkout";
 
 const CART_STORAGE_KEY = "storeside_cart_v1";
 const WISHLIST_STORAGE_KEY = "storeside_wishlist_v1";
+const DEMO_ORDER_STORAGE_KEY = "storeside_last_demo_order_v1";
+const DEMO_ORDERS_HISTORY_KEY = "storeside_demo_orders_v1";
+const DEMO_PROFILE_STORAGE_KEY = "storeside_demo_profile_v1";
+const DEMO_ADDRESSES_STORAGE_KEY = "storeside_demo_addresses_v1";
 
 export interface CartItem {
   product: Product;
@@ -39,6 +55,16 @@ interface StorefrontContextValue {
   updateBagQuantity: (productId: string, quantity: number) => void;
   removeFromBag: (productId: string) => void;
   clearBag: () => void;
+  lastDemoOrder: DemoOrderConfirmation | null;
+  orderHistory: DemoOrderRecord[];
+  placeDemoOrder: (order: DemoOrderConfirmation) => void;
+  customerProfile: CustomerProfile;
+  updateCustomerProfile: (profile: CustomerProfile) => void;
+  savedAddresses: SavedAddress[];
+  addSavedAddress: (address: AddressFormValues) => void;
+  updateSavedAddress: (address: SavedAddress) => void;
+  deleteSavedAddress: (addressId: string) => void;
+  setDefaultAddress: (addressId: string) => void;
   isBagOpen: boolean;
   setIsBagOpen: (open: boolean) => void;
   statusMessage: string | null;
@@ -50,6 +76,8 @@ const StorefrontContext = React.createContext<StorefrontContextValue | null>(
 
 const EMPTY_CART: CartItem[] = [];
 const EMPTY_WISHLIST: string[] = [];
+const DEFAULT_ORDERS_ARRAY: DemoOrderRecord[] = [...DEFAULT_DEMO_ORDERS];
+const DEFAULT_ADDRESSES_ARRAY: SavedAddress[] = [...DEFAULT_DEMO_ADDRESSES];
 
 function parseStoredCart(raw: string | null): CartItem[] {
   if (!raw) return EMPTY_CART;
@@ -96,10 +124,103 @@ function parseStoredWishlist(raw: string | null): string[] {
   }
 }
 
+function parseStoredDemoOrder(raw: string | null): DemoOrderConfirmation | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "orderReference" in parsed &&
+      "isDemoOrder" in parsed &&
+      (parsed as DemoOrderConfirmation).isDemoOrder === true &&
+      Array.isArray((parsed as DemoOrderConfirmation).items)
+    ) {
+      return parsed as DemoOrderConfirmation;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function parseStoredOrderHistory(raw: string | null): DemoOrderRecord[] {
+  if (!raw) return DEFAULT_ORDERS_ARRAY;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_ORDERS_ARRAY;
+    return parsed.filter(
+      (entry): entry is DemoOrderRecord =>
+        typeof entry === "object" &&
+        entry !== null &&
+        "orderReference" in entry &&
+        "isDemoOrder" in entry &&
+        (entry as DemoOrderRecord).isDemoOrder === true &&
+        Array.isArray((entry as DemoOrderRecord).items)
+    );
+  } catch {
+    return DEFAULT_ORDERS_ARRAY;
+  }
+}
+
+function parseStoredProfile(raw: string | null): CustomerProfile {
+  if (!raw) return DEFAULT_DEMO_PROFILE;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "fullName" in parsed &&
+      "email" in parsed &&
+      "mobileNumber" in parsed
+    ) {
+      const p = parsed as CustomerProfile;
+      return {
+        fullName: String(p.fullName),
+        email: String(p.email),
+        mobileNumber: String(p.mobileNumber),
+        preferredFulfillmentNote:
+          typeof p.preferredFulfillmentNote === "string"
+            ? p.preferredFulfillmentNote
+            : "",
+      };
+    }
+    return DEFAULT_DEMO_PROFILE;
+  } catch {
+    return DEFAULT_DEMO_PROFILE;
+  }
+}
+
+function parseStoredAddresses(raw: string | null): SavedAddress[] {
+  if (!raw) return DEFAULT_ADDRESSES_ARRAY;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_ADDRESSES_ARRAY;
+    return parsed.filter(
+      (entry): entry is SavedAddress =>
+        typeof entry === "object" &&
+        entry !== null &&
+        "id" in entry &&
+        "label" in entry &&
+        "pinCode" in entry
+    );
+  } catch {
+    return DEFAULT_ADDRESSES_ARRAY;
+  }
+}
+
 let cachedCartRaw: string | null | undefined;
 let cachedCartSnapshot: CartItem[] = EMPTY_CART;
 let cachedWishlistRaw: string | null | undefined;
 let cachedWishlistSnapshot: string[] = EMPTY_WISHLIST;
+let cachedOrderRaw: string | null | undefined;
+let cachedOrderSnapshot: DemoOrderConfirmation | null = null;
+let cachedHistoryRaw: string | null | undefined;
+let cachedHistorySnapshot: DemoOrderRecord[] = DEFAULT_ORDERS_ARRAY;
+let cachedProfileRaw: string | null | undefined;
+let cachedProfileSnapshot: CustomerProfile = DEFAULT_DEMO_PROFILE;
+let cachedAddressesRaw: string | null | undefined;
+let cachedAddressesSnapshot: SavedAddress[] = DEFAULT_ADDRESSES_ARRAY;
 
 const storeListeners = new Set<() => void>();
 
@@ -112,9 +233,20 @@ function emitStoreChange() {
 function subscribeExternalStore(listener: () => void): () => void {
   storeListeners.add(listener);
   const handleStorage = (event: StorageEvent) => {
-    if (event.key === CART_STORAGE_KEY || event.key === WISHLIST_STORAGE_KEY) {
+    if (
+      event.key === CART_STORAGE_KEY ||
+      event.key === WISHLIST_STORAGE_KEY ||
+      event.key === DEMO_ORDER_STORAGE_KEY ||
+      event.key === DEMO_ORDERS_HISTORY_KEY ||
+      event.key === DEMO_PROFILE_STORAGE_KEY ||
+      event.key === DEMO_ADDRESSES_STORAGE_KEY
+    ) {
       cachedCartRaw = undefined;
       cachedWishlistRaw = undefined;
+      cachedOrderRaw = undefined;
+      cachedHistoryRaw = undefined;
+      cachedProfileRaw = undefined;
+      cachedAddressesRaw = undefined;
       emitStoreChange();
     }
   };
@@ -151,6 +283,58 @@ function getWishlistServerSnapshot(): string[] {
   return EMPTY_WISHLIST;
 }
 
+function getDemoOrderSnapshot(): DemoOrderConfirmation | null {
+  const raw = window.localStorage.getItem(DEMO_ORDER_STORAGE_KEY);
+  if (raw !== cachedOrderRaw) {
+    cachedOrderRaw = raw;
+    cachedOrderSnapshot = parseStoredDemoOrder(raw);
+  }
+  return cachedOrderSnapshot;
+}
+
+function getDemoOrderServerSnapshot(): DemoOrderConfirmation | null {
+  return null;
+}
+
+function getOrderHistorySnapshot(): DemoOrderRecord[] {
+  const raw = window.localStorage.getItem(DEMO_ORDERS_HISTORY_KEY);
+  if (raw !== cachedHistoryRaw) {
+    cachedHistoryRaw = raw;
+    cachedHistorySnapshot = parseStoredOrderHistory(raw);
+  }
+  return cachedHistorySnapshot;
+}
+
+function getOrderHistoryServerSnapshot(): DemoOrderRecord[] {
+  return DEFAULT_ORDERS_ARRAY;
+}
+
+function getProfileSnapshot(): CustomerProfile {
+  const raw = window.localStorage.getItem(DEMO_PROFILE_STORAGE_KEY);
+  if (raw !== cachedProfileRaw) {
+    cachedProfileRaw = raw;
+    cachedProfileSnapshot = parseStoredProfile(raw);
+  }
+  return cachedProfileSnapshot;
+}
+
+function getProfileServerSnapshot(): CustomerProfile {
+  return DEFAULT_DEMO_PROFILE;
+}
+
+function getAddressesSnapshot(): SavedAddress[] {
+  const raw = window.localStorage.getItem(DEMO_ADDRESSES_STORAGE_KEY);
+  if (raw !== cachedAddressesRaw) {
+    cachedAddressesRaw = raw;
+    cachedAddressesSnapshot = parseStoredAddresses(raw);
+  }
+  return cachedAddressesSnapshot;
+}
+
+function getAddressesServerSnapshot(): SavedAddress[] {
+  return DEFAULT_ADDRESSES_ARRAY;
+}
+
 function writeCartStorage(items: CartItem[]) {
   const serialized: StoredCartEntry[] = items.map((item) => ({
     productId: item.product.id,
@@ -171,12 +355,49 @@ function writeWishlistStorage(ids: string[]) {
   emitStoreChange();
 }
 
+function writeDemoOrderStorage(order: DemoOrderConfirmation) {
+  const raw = JSON.stringify(order);
+  cachedOrderRaw = raw;
+  cachedOrderSnapshot = order;
+  window.localStorage.setItem(DEMO_ORDER_STORAGE_KEY, raw);
+
+  const history = getOrderHistorySnapshot();
+  const nextRecord: DemoOrderRecord = { ...order, status: "Demo Confirmed" };
+  const nextHistory = [
+    nextRecord,
+    ...history.filter((entry) => entry.orderReference !== order.orderReference),
+  ];
+  const historyRaw = JSON.stringify(nextHistory);
+  cachedHistoryRaw = historyRaw;
+  cachedHistorySnapshot = nextHistory;
+  window.localStorage.setItem(DEMO_ORDERS_HISTORY_KEY, historyRaw);
+
+  emitStoreChange();
+}
+
+function writeProfileStorage(profile: CustomerProfile) {
+  const raw = JSON.stringify(profile);
+  cachedProfileRaw = raw;
+  cachedProfileSnapshot = profile;
+  window.localStorage.setItem(DEMO_PROFILE_STORAGE_KEY, raw);
+  emitStoreChange();
+}
+
+function writeAddressesStorage(addresses: SavedAddress[]) {
+  const raw = JSON.stringify(addresses);
+  cachedAddressesRaw = raw;
+  cachedAddressesSnapshot = addresses;
+  window.localStorage.setItem(DEMO_ADDRESSES_STORAGE_KEY, raw);
+  emitStoreChange();
+}
+
 function subscribeHydration(): () => void {
   return () => {};
 }
 
 /**
- * Global client-side state provider for cart, wishlist, and storefront filters.
+ * Global client-side state provider for cart, wishlist, storefront filters,
+ * demo order history, and demo customer profile/addresses.
  * Uses React useSyncExternalStore over localStorage for hydration-safe persistence.
  */
 export function StorefrontProvider({
@@ -200,6 +421,30 @@ export function StorefrontProvider({
     subscribeExternalStore,
     getWishlistSnapshot,
     getWishlistServerSnapshot
+  );
+
+  const lastDemoOrder = React.useSyncExternalStore(
+    subscribeExternalStore,
+    getDemoOrderSnapshot,
+    getDemoOrderServerSnapshot
+  );
+
+  const orderHistory = React.useSyncExternalStore(
+    subscribeExternalStore,
+    getOrderHistorySnapshot,
+    getOrderHistoryServerSnapshot
+  );
+
+  const customerProfile = React.useSyncExternalStore(
+    subscribeExternalStore,
+    getProfileSnapshot,
+    getProfileServerSnapshot
+  );
+
+  const savedAddresses = React.useSyncExternalStore(
+    subscribeExternalStore,
+    getAddressesSnapshot,
+    getAddressesServerSnapshot
   );
 
   const [selectedCategory, setSelectedCategory] =
@@ -338,6 +583,107 @@ export function StorefrontProvider({
     announce("Cleared your shopping cart.");
   }, [announce]);
 
+  const placeDemoOrder = React.useCallback(
+    (order: DemoOrderConfirmation) => {
+      writeDemoOrderStorage(order);
+      writeCartStorage(EMPTY_CART);
+      setIsBagOpen(false);
+      announce(`Demo order ${order.orderReference} created.`);
+    },
+    [announce]
+  );
+
+  const updateCustomerProfile = React.useCallback(
+    (profile: CustomerProfile) => {
+      writeProfileStorage({
+        fullName: profile.fullName.trim(),
+        email: profile.email.trim(),
+        mobileNumber: profile.mobileNumber.trim(),
+        preferredFulfillmentNote: profile.preferredFulfillmentNote.trim(),
+      });
+      announce("Updated demo profile details.");
+    },
+    [announce]
+  );
+
+  const addSavedAddress = React.useCallback(
+    (address: AddressFormValues) => {
+      const current = getAddressesSnapshot();
+      const id = `addr-${Date.now().toString(36)}-${Math.floor(100 + Math.random() * 900)}`;
+      const makeDefault = address.isDefault || current.length === 0;
+      const baseList = makeDefault
+        ? current.map((item) => ({ ...item, isDefault: false }))
+        : current;
+      const next: SavedAddress[] = [
+        ...baseList,
+        {
+          id,
+          label: address.label.trim(),
+          houseDetails: address.houseDetails.trim(),
+          street: address.street.trim(),
+          city: address.city.trim(),
+          state: address.state.trim(),
+          pinCode: address.pinCode.trim(),
+          landmark: address.landmark.trim(),
+          isDefault: makeDefault,
+        },
+      ];
+      writeAddressesStorage(next);
+      announce(`Added "${address.label.trim()}" to saved addresses.`);
+    },
+    [announce]
+  );
+
+  const updateSavedAddress = React.useCallback(
+    (updated: SavedAddress) => {
+      const current = getAddressesSnapshot();
+      const next = current.map((item) => {
+        if (item.id === updated.id) {
+          return {
+            ...updated,
+            label: updated.label.trim(),
+            houseDetails: updated.houseDetails.trim(),
+            street: updated.street.trim(),
+            city: updated.city.trim(),
+            state: updated.state.trim(),
+            pinCode: updated.pinCode.trim(),
+            landmark: updated.landmark.trim(),
+          };
+        }
+        return updated.isDefault ? { ...item, isDefault: false } : item;
+      });
+      writeAddressesStorage(next);
+      announce(`Updated "${updated.label.trim()}" address.`);
+    },
+    [announce]
+  );
+
+  const deleteSavedAddress = React.useCallback(
+    (addressId: string) => {
+      const current = getAddressesSnapshot();
+      const remaining = current.filter((item) => item.id !== addressId);
+      if (remaining.length > 0 && !remaining.some((item) => item.isDefault)) {
+        remaining[0] = { ...remaining[0], isDefault: true };
+      }
+      writeAddressesStorage(remaining);
+      announce("Deleted saved address.");
+    },
+    [announce]
+  );
+
+  const setDefaultAddress = React.useCallback(
+    (addressId: string) => {
+      const current = getAddressesSnapshot();
+      const next = current.map((item) => ({
+        ...item,
+        isDefault: item.id === addressId,
+      }));
+      writeAddressesStorage(next);
+      announce("Updated default delivery address.");
+    },
+    [announce]
+  );
+
   const wishlistProducts = React.useMemo(
     () =>
       wishlistIds
@@ -380,6 +726,16 @@ export function StorefrontProvider({
       updateBagQuantity,
       removeFromBag,
       clearBag,
+      lastDemoOrder,
+      orderHistory,
+      placeDemoOrder,
+      customerProfile,
+      updateCustomerProfile,
+      savedAddresses,
+      addSavedAddress,
+      updateSavedAddress,
+      deleteSavedAddress,
+      setDefaultAddress,
       isBagOpen,
       setIsBagOpen,
       statusMessage,
@@ -400,6 +756,16 @@ export function StorefrontProvider({
       updateBagQuantity,
       removeFromBag,
       clearBag,
+      lastDemoOrder,
+      orderHistory,
+      placeDemoOrder,
+      customerProfile,
+      updateCustomerProfile,
+      savedAddresses,
+      addSavedAddress,
+      updateSavedAddress,
+      deleteSavedAddress,
+      setDefaultAddress,
       isBagOpen,
       statusMessage,
     ]

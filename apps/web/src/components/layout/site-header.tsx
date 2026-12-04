@@ -3,7 +3,7 @@
 import * as React from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import {
   Heart,
   Menu,
@@ -13,6 +13,7 @@ import {
   ShoppingBag,
   Sparkles,
   Trash2,
+  User,
   X,
 } from "lucide-react";
 import { NAV_LINKS } from "@/data/homepage";
@@ -23,7 +24,6 @@ import { Button } from "@/components/ui/button";
 
 /** Sticky responsive site header with navigation drawer, wishlist link, and cart drawer. */
 export function SiteHeader() {
-  const pathname = usePathname();
   const router = useRouter();
 
   const {
@@ -53,7 +53,7 @@ export function SiteHeader() {
 
   const handleSearchAction = () => {
     setMobileMenuOpen(false);
-    if (pathname === "/") {
+    if (typeof window !== "undefined" && window.location.pathname === "/") {
       const input = document.getElementById("storeside-search-input");
       if (input instanceof HTMLInputElement) {
         input.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -84,31 +84,47 @@ export function SiteHeader() {
 
           <nav
             aria-label="Primary navigation"
-            className="hidden items-center gap-7 lg:flex"
+            className="hidden items-center gap-4 lg:flex xl:gap-6"
           >
             {NAV_LINKS.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
-                className="text-sm font-medium text-ink-secondary transition-colors hover:text-pine focus-visible:rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-4"
+                className="whitespace-nowrap text-sm font-medium text-ink-secondary transition-colors hover:text-pine focus-visible:rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-4"
               >
                 {item.label}
               </Link>
             ))}
           </nav>
 
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2 xl:gap-2.5">
             <button
               type="button"
               onClick={handleSearchAction}
               aria-label="Search catalog"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-linen bg-surface text-ink-secondary transition-colors hover:border-[#cfc7b8] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine sm:w-auto sm:gap-2 sm:px-3.5 cursor-pointer"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-linen bg-surface text-ink-secondary transition-colors hover:border-[#cfc7b8] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine xl:w-auto xl:gap-2 xl:px-3.5 cursor-pointer"
             >
               <Search className="h-4 w-4" aria-hidden="true" />
-              <span className="hidden text-xs font-semibold sm:inline">
+              <span className="hidden text-xs font-semibold xl:inline">
                 Search
               </span>
             </button>
+
+            <Link
+              href="/account"
+              aria-label="Customer account"
+              className="hidden h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-linen bg-white px-3 text-xs font-semibold text-ink transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine sm:inline-flex"
+            >
+              <User className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
+              <span className="hidden xl:inline">Account</span>
+            </Link>
+
+            <Link
+              href="/login"
+              className="hidden h-10 items-center whitespace-nowrap rounded-full border border-linen bg-white px-3.5 text-xs font-semibold text-ink transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine md:inline-flex"
+            >
+              Log in
+            </Link>
 
             <Link
               href="/wishlist"
@@ -123,7 +139,7 @@ export function SiteHeader() {
                 }
                 aria-hidden="true"
               />
-              <span className="hidden md:inline">Wishlist</span>
+              <span className="hidden xl:inline">Wishlist</span>
               <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-surface-sage px-1.5 py-0.5 font-mono text-[11px] leading-none text-pine">
                 {wishlistCount}
               </span>
@@ -207,10 +223,40 @@ export function SiteHeader() {
                     {totalBagCount}
                   </span>
                 </Link>
+                <Link
+                  href="/account"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-xl px-3.5 py-3 text-base font-medium text-ink transition-colors hover:bg-surface hover:text-pine"
+                >
+                  Customer Account
+                </Link>
+                <Link
+                  href="/account/orders"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-xl px-3.5 py-3 text-base font-medium text-ink transition-colors hover:bg-surface hover:text-pine"
+                >
+                  Demo Orders
+                </Link>
               </nav>
             </div>
 
-            <div className="space-y-3 border-t border-linen pt-5">
+            <div className="space-y-2.5 border-t border-linen pt-5">
+              <div className="grid grid-cols-2 gap-2">
+                <Link
+                  href="/login"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center justify-center rounded-full border border-linen bg-white px-4 py-2.5 text-xs font-semibold text-ink hover:bg-surface"
+                >
+                  Log in
+                </Link>
+                <Link
+                  href="/signup"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center justify-center rounded-full border border-linen bg-surface px-4 py-2.5 text-xs font-semibold text-pine hover:bg-surface-sage"
+                >
+                  Sign up
+                </Link>
+              </div>
               <Link
                 href="/products"
                 onClick={() => setMobileMenuOpen(false)}
@@ -372,21 +418,28 @@ export function SiteHeader() {
                   />
                   Plastic-free shipping calculated in cart summary.
                 </p>
-                <div className="mt-4 flex gap-3">
+                <div className="mt-4 flex flex-wrap gap-2.5">
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={clearBag}
-                    className="flex-1"
+                    className="px-3.5"
                   >
                     Clear
                   </Button>
                   <Link
                     href="/cart"
                     onClick={() => setIsBagOpen(false)}
-                    className="inline-flex h-9 flex-2 items-center justify-center rounded-full bg-pine px-4 text-xs font-semibold text-white transition-colors hover:bg-pine-hover"
+                    className="inline-flex h-9 flex-1 items-center justify-center rounded-full border border-linen bg-white px-4 text-xs font-semibold text-ink transition-colors hover:bg-surface"
                   >
-                    View Full Cart
+                    View Cart
+                  </Link>
+                  <Link
+                    href="/checkout"
+                    onClick={() => setIsBagOpen(false)}
+                    className="inline-flex h-9 flex-1 items-center justify-center rounded-full bg-pine px-4 text-xs font-semibold text-white transition-colors hover:bg-pine-hover"
+                  >
+                    Checkout
                   </Link>
                 </div>
               </div>

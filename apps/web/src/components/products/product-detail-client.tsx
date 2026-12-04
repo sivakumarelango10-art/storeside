@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { formatCurrencyFromCents } from "@/lib/format";
 import { getStockStatusInfo } from "@/lib/catalog";
+import { getStoreSlugByName } from "@/data/stores";
 import type { Product } from "@/types/catalog";
 import { cn } from "@/lib/utils";
 import { useStorefront } from "@/components/providers/storefront-provider";
@@ -314,7 +315,16 @@ export function ProductDetailClient({
                     Independent StoreSide Merchant
                   </p>
                   <p className="font-display text-lg font-semibold text-ink">
-                    {product.storeName}{" "}
+                    {getStoreSlugByName(product.storeName) ? (
+                      <Link
+                        href={`/store/${getStoreSlugByName(product.storeName)}`}
+                        className="underline decoration-pine/30 underline-offset-4 transition-colors hover:text-pine"
+                      >
+                        {product.storeName}
+                      </Link>
+                    ) : (
+                      product.storeName
+                    )}{" "}
                     <span className="font-mono text-xs font-normal text-ink-muted">
                       {product.storeHandle}
                     </span>
