@@ -34,6 +34,10 @@ const envSchema = z
     SUPABASE_SECRET_KEY: optionalNonEmptyString,
     SUPABASE_JWKS_URL: optionalUrlString,
     SUPABASE_JWKS: optionalNonEmptyString,
+    SUPABASE_STORAGE_BUCKET_MEDIA: z.preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+      z.string().min(1).default('product-media'),
+    ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production') {

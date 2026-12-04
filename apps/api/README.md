@@ -46,6 +46,12 @@ NestJS modular monolith backend for StoreSide.
     - `POST /api/v1/auth/invitations/:memberId/accept` — Accepts invitation (`status = active`, `joinedAt = now()`, logs `staff.invitation_accepted`; blocked if store is suspended).
     - `POST /api/v1/auth/invitations/:memberId/decline` — Declines pending invitation (`staff.invitation_declined`).
   - **Invitation note:** Because `store_members` defines `invited_at` and `joined_at` without an expiration timestamp column, invitation expiry is not enforced at DB level without a future schema migration.
+- **Categories, Product Catalog, Media & Storefront (Module 4):**
+  - Categories (`/api/v1/stores/:storeId/categories`): CRUD & hierarchical tree (`view=flat|tree`), ancestor cycle detection, depth limit (`5`), `owner`/`manager` write enforcement (`catalog:write`, aligned with `categories_write_member` RLS), `catalog:read` reads, `category.*` audit logs.
+  - Products (`/api/v1/stores/:storeId/products`): CRUD with `max_products` entitlement enforcement (`403 PLAN_LIMIT_EXCEEDED`), store-scoped category linking, fixed 2-decimal string prices (`"499.00"`), soft delete (`deletedAt` + `archived`), reserved slugs after deletion, `product.*` audit logs.
+  - Variants (`/api/v1/stores/:storeId/products/:productId/variants`): Per-store SKU uniqueness (`409 SKU_TAKEN`), atomic `isDefault` switching, hard-delete guard (`409 RESOURCE_IN_USE`) for variants referenced by orders or inventory movements. Inventory item initialization stays deferred to Module 5.
+  - Media (`/api/v1/stores/:storeId/products/:productId/media`): Tenant-scoped Supabase Storage signed upload URLs (`product-media` bucket, JPEG/PNG/WebP, 5 MiB max), strict `storagePath` validation, atomic `isPrimary` switching, `reorder`, `BigInt` -> number mapping, and Storage cleanup on delete.
+  - Public Storefront (`@Public()` `/api/v1/storefront/:storeSlug/...`): Overview, active category hierarchy, product search/filter/sort/pagination, and active product detail (hides suspended/archived stores, draft/archived/deleted products, and inactive categories/variants).
 - **Database & Migrations:**
   - Canonical SQL migrations and RLS policies live in `supabase/migrations/`.
   - `apps/api/prisma/schema.prisma` mirrors the SQL schema for typed backend access (`pnpm prisma:validate`, `pnpm prisma:generate`). Never run `prisma migrate` against the Supabase database.
