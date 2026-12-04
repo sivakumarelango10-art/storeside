@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   CartStatus,
@@ -20,6 +20,7 @@ import { AuditService } from '../../src/modules/audit/audit.service';
 import { CartService } from '../../src/modules/cart/cart.service';
 import { StorefrontCustomerHelper } from '../../src/modules/cart/storefront-customer.helper';
 import { CheckoutService } from '../../src/modules/checkout/checkout.service';
+import { CheckoutSessionResponseDto } from '../../src/modules/checkout/dto/checkout.dto';
 import { InventoryAdjustmentOperation } from '../../src/modules/inventory/dto/adjust-inventory.dto';
 import { InventoryService } from '../../src/modules/inventory/inventory.service';
 import { ReservationExpiryScheduler } from '../../src/modules/inventory/reservation-expiry.scheduler';
@@ -355,31 +356,85 @@ describe('Module 6: Live PostgreSQL 17 Cart, Checkout, Price Snapshot & Atomic R
       ),
     ]);
 
-    const raceResults = await Promise.allSettled([
-      checkoutServiceA.createCheckoutSession(
-        seed.storeSlug,
-        seed.user1,
-        undefined,
-        'race-user-1',
-        { shippingAddress: INLINE_ADDRESS },
-        EMPTY_AUDIT_META,
-      ),
-      checkoutServiceB.createCheckoutSession(
-        seed.storeSlug,
-        seed.user2,
-        undefined,
-        'race-user-2',
-        { shippingAddress: INLINE_ADDRESS },
-        EMPTY_AUDIT_META,
-      ),
-    ]);
+    const raceCandidates = [
+      {
+        user: seed.user1,
+        promise: checkoutServiceA.createCheckoutSession(
+          seed.storeSlug,
+          seed.user1,
+          undefined,
+          'race-user-1',
+          { shippingAddress: INLINE_ADDRESS },
+          EMPTY_AUDIT_META,
+        ),
+      },
+      {
+        user: seed.user2,
+        promise: checkoutServiceB.createCheckoutSession(
+          seed.storeSlug,
+          seed.user2,
+          undefined,
+          'race-user-2',
+          { shippingAddress: INLINE_ADDRESS },
+          EMPTY_AUDIT_META,
+        ),
+      },
+    ];
 
-    const fulfilled = raceResults.filter((r) => r.status === 'fulfilled');
-    const rejected = raceResults.filter((r) => r.status === 'rejected');
+    const outcomes = await Promise.all(
+      raceCandidates.map(async (candidate) => {
+        try {
+          return {
+            status: 'fulfilled' as const,
+            user: candidate.user,
+            value: await candidate.promise,
+          };
+        } catch (reason: unknown) {
+          return {
+            status: 'rejected' as const,
+            user: candidate.user,
+            reason,
+          };
+        }
+      }),
+    );
 
-    expect(fulfilled).toHaveLength(1);
-    expect(rejected).toHaveLength(1);
-    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConflictException);
+    const winners = outcomes.filter(
+      (
+        outcome,
+      ): outcome is {
+        status: 'fulfilled';
+        user: AuthenticatedUser;
+        value: CheckoutSessionResponseDto;
+      } => outcome.status === 'fulfilled',
+    );
+    const losers = outcomes.filter(
+      (
+        outcome,
+      ): outcome is {
+        status: 'rejected';
+        user: AuthenticatedUser;
+        reason: unknown;
+      } => outcome.status === 'rejected',
+    );
+
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+
+    const winner = winners[0];
+    const loser = losers[0];
+    if (!winner || !loser) {
+      throw new Error('Expected exactly one winning and one losing checkout race outcome');
+    }
+
+    expect(loser.reason).toBeInstanceOf(ConflictException);
+    expect(loser.reason).toMatchObject({
+      response: { code: ERROR_CODES.INSUFFICIENT_STOCK },
+    });
+
+    const winnerUser = winner.user;
+    const loserUser = loser.user;
+    const winnerCheckout = winner.value;
 
     const invAfterRace = await connA.inventoryItem.findUniqueOrThrow({
       where: { id: seed.inv1Id },
@@ -387,20 +442,47 @@ describe('Module 6: Live PostgreSQL 17 Cart, Checkout, Price Snapshot & Atomic R
     expect(invAfterRace.reserved).toBe(2);
     expect(invAfterRace.available).toBe(1);
 
-    // Cancel winner's checkout so user1's cart can race against itself with two different keys
-    const winnerId = (fulfilled[0] as PromiseFulfilledResult<{ id: string }>).value.id;
-    await checkoutServiceA.cancelCheckoutSession(
+    // Non-owner customer must not be allowed to read or cancel the winning checkout
+    await expect(
+      checkoutServiceB.getCheckoutSession(
+        seed.storeSlug,
+        loserUser,
+        undefined,
+        winnerCheckout.id,
+        EMPTY_AUDIT_META,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    await expect(
+      checkoutServiceB.cancelCheckoutSession(
+        seed.storeSlug,
+        loserUser,
+        undefined,
+        winnerCheckout.id,
+        EMPTY_AUDIT_META,
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    // Owning winning customer cancels their checkout so their cart can race against itself cleanly
+    const cancelled = await checkoutServiceA.cancelCheckoutSession(
       seed.storeSlug,
-      seed.user1,
+      winnerUser,
       undefined,
-      winnerId,
+      winnerCheckout.id,
       EMPTY_AUDIT_META,
     );
+    expect(cancelled.status).toBe(CheckoutSessionStatus.cancelled);
+
+    const invAfterCancel = await connA.inventoryItem.findUniqueOrThrow({
+      where: { id: seed.inv1Id },
+    });
+    expect(invAfterCancel.reserved).toBe(0);
+    expect(invAfterCancel.available).toBe(3);
 
     const sameCartRace = await Promise.allSettled([
       checkoutServiceA.createCheckoutSession(
         seed.storeSlug,
-        seed.user1,
+        winnerUser,
         undefined,
         'same-cart-key-a',
         { shippingAddress: INLINE_ADDRESS },
@@ -408,7 +490,7 @@ describe('Module 6: Live PostgreSQL 17 Cart, Checkout, Price Snapshot & Atomic R
       ),
       checkoutServiceB.createCheckoutSession(
         seed.storeSlug,
-        seed.user1,
+        winnerUser,
         undefined,
         'same-cart-key-b',
         { shippingAddress: INLINE_ADDRESS },
@@ -416,12 +498,16 @@ describe('Module 6: Live PostgreSQL 17 Cart, Checkout, Price Snapshot & Atomic R
       ),
     ]);
 
-    expect(sameCartRace.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    expect(sameCartRace.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    const sameCartFulfilled = sameCartRace.filter((r) => r.status === 'fulfilled');
+    const sameCartRejected = sameCartRace.filter((r) => r.status === 'rejected');
+    expect(sameCartFulfilled).toHaveLength(1);
+    expect(sameCartRejected).toHaveLength(1);
+    expect((sameCartRejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConflictException);
 
     const openSessionsForCart = await connA.checkoutSession.count({
       where: {
         storeId: seed.storeId,
+        cartId: winnerCheckout.cartId,
         status: CheckoutSessionStatus.open,
       },
     });
