@@ -225,8 +225,9 @@ model Store {
   customerAddresses  CustomerAddress[]
   carts              Cart[]
   cartItems          CartItem[]
-  checkoutSessions   CheckoutSession[]
-  stockReservations  StockReservation[]
+  checkoutSessions       CheckoutSession[]
+  stockReservationGroups StockReservationGroup[]
+  stockReservations      StockReservation[]
   orders             Order[]
   orderItems         OrderItem[]
   orderAddresses     OrderAddress[]
@@ -414,6 +415,7 @@ model InventoryItem {
   variantId         String   @unique(map: "inventory_items_variant_unique") @map("variant_id") @db.Uuid
   onHand            Int      @default(0) @map("on_hand")
   reserved          Int      @default(0)
+  available         Int      @default(0)
   lowStockThreshold Int      @default(5) @map("low_stock_threshold")
   trackInventory    Boolean  @default(true) @map("track_inventory")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -567,12 +569,13 @@ model CheckoutSession {
   createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  store             Store              @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  cart              Cart               @relation(fields: [cartId], references: [id], onDelete: Restrict)
-  customer          Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  coupon            Coupon?            @relation(fields: [couponId], references: [id], onDelete: SetNull)
-  stockReservations StockReservation[]
-  orders            Order[]
+  store                  Store                   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  cart                   Cart                    @relation(fields: [cartId], references: [id], onDelete: Restrict)
+  customer               Customer?               @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  coupon                 Coupon?                 @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  stockReservationGroups StockReservationGroup[]
+  stockReservations      StockReservation[]
+  orders                 Order[]
 
   @@index([storeId], map: "checkout_sessions_store_id_idx")
   @@index([cartId], map: "checkout_sessions_cart_id_idx")
@@ -581,22 +584,53 @@ model CheckoutSession {
   @@map("checkout_sessions")
 }
 
+model StockReservationGroup {
+  id                 String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId            String                 @map("store_id") @db.Uuid
+  checkoutSessionId  String?                @map("checkout_session_id") @db.Uuid
+  idempotencyKey     String                 @map("idempotency_key")
+  requestFingerprint String                 @map("request_fingerprint")
+  referenceType      String?                @map("reference_type")
+  referenceId        String?                @map("reference_id") @db.Uuid
+  status             StockReservationStatus @default(active)
+  expiresAt          DateTime               @map("expires_at") @db.Timestamptz(6)
+  confirmedAt        DateTime?              @map("confirmed_at") @db.Timestamptz(6)
+  releasedAt         DateTime?              @map("released_at") @db.Timestamptz(6)
+  createdAt          DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  store           Store              @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  checkoutSession CheckoutSession?   @relation(fields: [checkoutSessionId], references: [id], onDelete: Cascade)
+  items           StockReservation[]
+
+  @@unique([storeId, idempotencyKey], map: "stock_reservation_groups_store_idem_unique")
+  @@index([storeId], map: "stock_reservation_groups_store_id_idx")
+  @@index([checkoutSessionId], map: "stock_reservation_groups_checkout_session_id_idx")
+  @@map("stock_reservation_groups")
+}
+
 model StockReservation {
   id                String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   storeId           String                 @map("store_id") @db.Uuid
+  groupId           String                 @map("group_id") @db.Uuid
   inventoryItemId   String                 @map("inventory_item_id") @db.Uuid
-  checkoutSessionId String                 @map("checkout_session_id") @db.Uuid
+  checkoutSessionId String?                @map("checkout_session_id") @db.Uuid
   quantity          Int
   status            StockReservationStatus @default(active)
   expiresAt         DateTime               @map("expires_at") @db.Timestamptz(6)
+  confirmedAt       DateTime?              @map("confirmed_at") @db.Timestamptz(6)
+  releasedAt        DateTime?              @map("released_at") @db.Timestamptz(6)
   createdAt         DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  store           Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  inventoryItem   InventoryItem   @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
-  checkoutSession CheckoutSession @relation(fields: [checkoutSessionId], references: [id], onDelete: Cascade)
+  store           Store                 @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  group           StockReservationGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  inventoryItem   InventoryItem         @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  checkoutSession CheckoutSession?      @relation(fields: [checkoutSessionId], references: [id], onDelete: Cascade)
 
+  @@unique([groupId, inventoryItemId], map: "stock_reservations_group_item_unique")
   @@index([storeId], map: "stock_reservations_store_id_idx")
+  @@index([groupId], map: "stock_reservations_group_id_idx")
   @@index([inventoryItemId], map: "stock_reservations_inventory_item_id_idx")
   @@index([checkoutSessionId], map: "stock_reservations_checkout_session_id_idx")
   @@map("stock_reservations")
