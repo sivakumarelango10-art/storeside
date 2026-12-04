@@ -1,12 +1,13 @@
 import { Body, Controller, INestApplication, Post } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { IsNumber, IsString, Min } from 'class-validator';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
-import { validateEnv } from '../src/config/env.validation';
+import { validateEnv, ValidatedEnv } from '../src/config/env.validation';
+import { PrismaService } from '../src/database/prisma.service';
 import { HealthController } from '../src/modules/health/health.controller';
 import {
   DATABASE_READINESS_CHECKER,
@@ -35,9 +36,17 @@ describe('Module 0 HTTP Integration', () => {
   let app: INestApplication;
 
   beforeAll(async () => {
+    const testEnv = validateEnv({ NODE_ENV: 'test' });
+    const unconfiguredConfig = {
+      get: <K extends keyof ValidatedEnv>(key: K) => testEnv[key],
+    } as ConfigService<ValidatedEnv, true>;
+
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(PrismaService)
+      .useValue(new PrismaService(unconfiguredConfig))
+      .compile();
 
     app = moduleRef.createNestApplication();
     configureApp(app);

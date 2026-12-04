@@ -17,6 +17,7 @@
     "lint": "eslint \"{src,test}/**/*.ts\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:pg": "vitest run --config vitest.pg.config.ts",
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
     "openapi:export": "nest build && node dist/openapi.export.js"

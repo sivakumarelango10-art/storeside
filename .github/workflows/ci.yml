@@ -1,0 +1,116 @@
+name: API Quality Gates & PostgreSQL 17 Integration
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+      - 'feature/**'
+  pull_request:
+    branches:
+      - main
+      - dev
+      - 'feature/**'
+
+jobs:
+  api-quality-and-tests:
+    name: Format, Typecheck, Lint, Unit & E2E Tests, Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install API dependencies
+        run: npm install
+
+      - name: Generate Prisma Client
+        run: npm run prisma:generate
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Validate Prisma schema
+        run: npm run prisma:validate
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run unit and mocked E2E tests
+        env:
+          NODE_ENV: test
+        run: npm test
+
+      - name: Build API
+        run: npm run build
+
+      - name: Export OpenAPI document
+        run: npm run openapi:export
+
+  postgres-integration:
+    name: Ephemeral PostgreSQL 17 Integration Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: storeside_test_password
+          POSTGRES_DB: storeside_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d storeside_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install API dependencies & generate Prisma Client
+        working-directory: apps/api
+        run: |
+          npm install
+          npm run prisma:generate
+
+      - name: Apply Supabase test stubs and migrations 0001–0012 to ephemeral Postgres 17
+        env:
+          PGPASSWORD: storeside_test_password
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+          fi
+          psql -h 127.0.0.1 -U postgres -d storeside_test -v ON_ERROR_STOP=1 -f apps/api/test/postgres/bootstrap-supabase-stubs.sql
+          for migration in $(ls -1 supabase/migrations/*.sql | LC_ALL=C sort); do
+            echo "Applying $migration"
+            psql -h 127.0.0.1 -U postgres -d storeside_test -v ON_ERROR_STOP=1 -f "$migration"
+          done
+
+      - name: Run live PostgreSQL 17 integration tests
+        working-directory: apps/api
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://postgres:storeside_test_password@127.0.0.1:5432/storeside_test
+          DIRECT_URL: postgresql://postgres:storeside_test_password@127.0.0.1:5432/storeside_test
+          RUN_PG_INTEGRATION_TESTS: 'true'
+          INTEGRATION_DATABASE_URL: postgresql://postgres:storeside_test_password@127.0.0.1:5432/storeside_test?application_name=storeside_pg_test
+        run: npm run test:pg
