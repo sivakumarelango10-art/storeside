@@ -230,17 +230,17 @@ describe('Phase 4: Live PostgreSQL 17 Persistent Cart, Addresses, Orders & Refun
     });
 
     const inv1 = await inventoryServiceA.initializeVariantInventory(
+      ownerId,
       store1Id,
       variant1Id,
-      ownerId,
       { onHand: initialOnHand, lowStockThreshold: 2, trackInventory: true },
       EMPTY_AUDIT_META,
     );
 
     const inv2 = await inventoryServiceA.initializeVariantInventory(
+      ownerId,
       store2Id,
       variant2Id,
-      ownerId,
       { onHand: 4, lowStockThreshold: 1, trackInventory: true },
       EMPTY_AUDIT_META,
     );
@@ -530,9 +530,9 @@ describe('Phase 4: Live PostgreSQL 17 Persistent Cart, Addresses, Orders & Refun
     // Physical inventory adjustments must keep respecting the 2-unit active hold
     await expect(
       inventoryServiceA.adjustInventory(
+        seed.ownerId,
         seed.store1Id,
         seed.inv1Id,
-        seed.ownerId,
         {
           operation: InventoryAdjustmentOperation.decrease,
           quantity: 4,
@@ -541,6 +541,6 @@ describe('Phase 4: Live PostgreSQL 17 Persistent Cart, Addresses, Orders & Refun
         },
         EMPTY_AUDIT_META,
       ),
-    ).rejects.toMatchObject({ response: { code: ERROR_CODES.INVALID_INVENTORY_ADJUSTMENT } });
+    ).rejects.toMatchObject({ response: { code: ERROR_CODES.INSUFFICIENT_STOCK } });
   });
 });
