@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import type { ReactNode } from "react";
 import { Fraunces, Geist_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { StorefrontProvider } from "@/components/providers/storefront-provider";
 import { AnnouncementBar } from "@/components/layout/announcement-bar";
@@ -66,7 +67,7 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html
       lang="en"
