@@ -1,0 +1,6 @@
+# Supabase local environment files
+.branches/
+.temp/
+.env
+.env.*
+!.env.example

@@ -20,8 +20,9 @@ describe('validateEnv', () => {
       SWAGGER_ENABLED: 'false',
       DATABASE_URL: 'postgresql://postgres:pass@db.example.com:5432/postgres',
       SUPABASE_URL: 'https://example.supabase.co',
-      SUPABASE_ANON_KEY: 'anon-key',
-      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
+      SUPABASE_SECRET_KEY: 'sb_secret_test',
+      SUPABASE_JWKS_URL: 'https://example.supabase.co/auth/v1/.well-known/jwks.json',
     });
 
     expect(env.PORT).toBe(8080);
@@ -34,8 +35,9 @@ describe('validateEnv', () => {
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://postgres:pass@db.example.com:5432/postgres',
       SUPABASE_URL: 'https://example.supabase.co',
-      SUPABASE_ANON_KEY: 'anon-key',
-      SUPABASE_SERVICE_ROLE_KEY: 'service-role-key',
+      SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
+      SUPABASE_SECRET_KEY: 'sb_secret_test',
+      SUPABASE_JWKS_URL: 'https://example.supabase.co/auth/v1/.well-known/jwks.json',
     });
 
     expect(env.SWAGGER_ENABLED).toBe(false);
@@ -45,11 +47,23 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ NODE_ENV: 'production' })).toThrow(
       /DATABASE_URL is required when NODE_ENV=production/,
     );
+    expect(() =>
+      validateEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://postgres:pass@db.example.com:5432/postgres',
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
+        SUPABASE_SECRET_KEY: 'sb_secret_test',
+      }),
+    ).toThrow(/SUPABASE_JWKS_URL or SUPABASE_JWKS is required when NODE_ENV=production/);
   });
 
-  it('fails when PORT or SUPABASE_URL is invalid', () => {
+  it('fails when PORT, SUPABASE_URL, or SUPABASE_JWKS_URL is invalid', () => {
     expect(() => validateEnv({ PORT: '99999' })).toThrow(/Invalid environment configuration/);
     expect(() => validateEnv({ SUPABASE_URL: 'not-a-url' })).toThrow(
+      /Invalid environment configuration/,
+    );
+    expect(() => validateEnv({ SUPABASE_JWKS_URL: 'not-a-url' })).toThrow(
       /Invalid environment configuration/,
     );
   });
