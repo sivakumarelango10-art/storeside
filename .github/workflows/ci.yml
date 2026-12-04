@@ -39,6 +39,9 @@ jobs:
         run: npm run format:check
 
       - name: Validate Prisma schema
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/storeside_ci_validate
+          DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/storeside_ci_validate
         run: npm run prisma:validate
 
       - name: Typecheck
@@ -56,6 +59,8 @@ jobs:
         run: npm run build
 
       - name: Export OpenAPI document
+        env:
+          NODE_ENV: test
         run: npm run openapi:export
 
   postgres-integration:
