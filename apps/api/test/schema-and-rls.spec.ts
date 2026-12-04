@@ -30,8 +30,8 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8');
   const seedSql = readFileSync(SEED_PATH, 'utf8');
 
-  it('has all 10 ordered SQL migration files', () => {
-    expect(migrations.length).toBe(10);
+  it('has all ordered SQL migration files', () => {
+    expect(migrations.length).toBe(11);
     expect(migrations.map((m) => m.file)).toEqual([
       '202612020001_extensions_and_enums.sql',
       '202612020002_identity_and_tenancy.sql',
@@ -43,6 +43,7 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       '202612020008_coupons_and_subscriptions.sql',
       '202612020009_audit_notifications_and_outbox.sql',
       '202612020010_rls_policies_and_helpers.sql',
+      '202612040013_phase4_cart_checkout_orders.sql',
     ]);
   });
 
@@ -102,21 +103,20 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
     const tableMatches = [...combinedSql.matchAll(/create table public\.([a-z0-9_]+)\s*\(/g)].map(
       (m) => m[1]!,
     );
-    const rlsMigration = migrations.find((m) => m.file.includes('rls_policies'))?.sql ?? '';
     const rlsMatches = new Set(
-      [
-        ...rlsMigration.matchAll(/alter table public\.([a-z0-9_]+) enable row level security;/g),
-      ].map((m) => m[1]!),
+      [...combinedSql.matchAll(/alter table public\.([a-z0-9_]+) enable row level security;/g)].map(
+        (m) => m[1]!,
+      ),
     );
 
-    expect(tableMatches.length).toBe(34);
+    expect(tableMatches.length).toBe(36);
     for (const table of tableMatches) {
       expect(rlsMatches.has(table), `Missing ENABLE ROW LEVEL SECURITY for public.${table}`).toBe(
         true,
       );
     }
 
-    const updateOrAllPolicies = rlsMigration
+    const updateOrAllPolicies = combinedSql
       .split(';')
       .filter((stmt) => /create policy[\s\S]*for (update|all)\b/i.test(stmt));
     expect(updateOrAllPolicies.length).toBeGreaterThan(10);
@@ -155,13 +155,21 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   });
 
   it('allows PrismaService to remain unconfigured safely when DATABASE_URL is absent', async () => {
-    const env = validateEnv({});
-    const configService = new ConfigService<ValidatedEnv, true>(env);
-    const prisma = new PrismaService(configService);
+    const previousDatabaseUrl = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    try {
+      const env = validateEnv({});
+      const configService = new ConfigService<ValidatedEnv, true>(env);
+      const prisma = new PrismaService(configService);
 
-    expect(prisma.isConfigured()).toBe(false);
-    await expect(prisma.onModuleInit()).resolves.toBeUndefined();
-    await expect(prisma.ping()).resolves.toBe(false);
-    await expect(prisma.onModuleDestroy()).resolves.toBeUndefined();
+      expect(prisma.isConfigured()).toBe(false);
+      await expect(prisma.onModuleInit()).resolves.toBeUndefined();
+      await expect(prisma.ping()).resolves.toBe(false);
+      await expect(prisma.onModuleDestroy()).resolves.toBeUndefined();
+    } finally {
+      if (previousDatabaseUrl !== undefined) {
+        process.env.DATABASE_URL = previousDatabaseUrl;
+      }
+    }
   });
 });

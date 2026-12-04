@@ -10,19 +10,9 @@ export const DEFAULT_PRODUCT_FILTERS: ProductFilterState = {
   query: "",
   category: "all",
   priceRange: "all",
-  sortBy: "popular",
+  sortBy: "newest",
   inStockOnly: false,
 };
-
-export const VALID_CATEGORIES: readonly CategorySlug[] = [
-  "all",
-  "tableware",
-  "textiles",
-  "skincare",
-  "carry",
-  "workspace",
-  "tea",
-];
 
 export const VALID_PRICE_RANGES: readonly PriceRangeId[] = [
   "all",
@@ -32,17 +22,28 @@ export const VALID_PRICE_RANGES: readonly PriceRangeId[] = [
 ];
 
 export const VALID_SORT_OPTIONS: readonly ProductSortOption[] = [
-  "popular",
   "newest",
+  "popular",
   "price-asc",
   "price-desc",
 ];
 
+export const INR_PRICE_RANGE_BOUNDS: Record<
+  PriceRangeId,
+  { label: string; minPrice?: number; maxPrice?: number }
+> = {
+  all: { label: "All Prices" },
+  "under-50": { label: "Under ₹1,000", maxPrice: 1000 },
+  "50-85": { label: "₹1,000 – ₹3,000", minPrice: 1000, maxPrice: 3000 },
+  "over-85": { label: "Over ₹3,000", minPrice: 3000 },
+};
+
 export function normalizeCategorySlug(value: string | null): CategorySlug {
-  if (value && (VALID_CATEGORIES as readonly string[]).includes(value)) {
-    return value as CategorySlug;
+  const trimmed = value?.trim().toLowerCase();
+  if (!trimmed || trimmed === "all") {
+    return "all";
   }
-  return "all";
+  return trimmed;
 }
 
 export function normalizePriceRange(value: string | null): PriceRangeId {
@@ -56,7 +57,7 @@ export function normalizeSortOption(value: string | null): ProductSortOption {
   if (value && (VALID_SORT_OPTIONS as readonly string[]).includes(value)) {
     return value as ProductSortOption;
   }
-  return "popular";
+  return "newest";
 }
 
 function matchesPriceRange(
@@ -65,18 +66,18 @@ function matchesPriceRange(
 ): boolean {
   switch (priceRange) {
     case "under-50":
-      return priceCents < 5000;
+      return priceCents < 100000;
     case "50-85":
-      return priceCents >= 5000 && priceCents <= 8500;
+      return priceCents >= 100000 && priceCents <= 300000;
     case "over-85":
-      return priceCents > 8500;
+      return priceCents > 300000;
     case "all":
     default:
       return true;
   }
 }
 
-/** Pure filter + sort pipeline shared by search, homepage, and /products. */
+/** Pure filter + sort helper for fallback/in-memory product arrays. */
 export function filterAndSortProducts(
   products: readonly Product[],
   filters: ProductFilterState
@@ -107,8 +108,6 @@ export function filterAndSortProducts(
       product.name.toLowerCase().includes(normalizedQuery) ||
       product.storeName.toLowerCase().includes(normalizedQuery) ||
       product.categoryLabel.toLowerCase().includes(normalizedQuery) ||
-      product.ecoBadge.toLowerCase().includes(normalizedQuery) ||
-      product.materialNote.toLowerCase().includes(normalizedQuery) ||
       product.shortDescription.toLowerCase().includes(normalizedQuery)
     );
   });
@@ -120,19 +119,21 @@ export function filterAndSortProducts(
       case "price-desc":
         return b.priceCents - a.priceCents;
       case "newest":
+      case "popular":
+      default:
         return (
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
-      case "popular":
-      default:
-        return b.popularityScore - a.popularityScore;
     }
   });
 }
 
 /** Build a clean /products URL preserving only non-default query parameters. */
 export function buildProductsUrl(
-  partial: Partial<ProductFilterState>
+  partial: Partial<ProductFilterState> & {
+    store?: string;
+    page?: number;
+  }
 ): string {
   const params = new URLSearchParams();
 
@@ -142,21 +143,30 @@ export function buildProductsUrl(
   if (partial.category && partial.category !== "all") {
     params.set("category", partial.category);
   }
+  if (partial.store && partial.store.trim()) {
+    params.set("store", partial.store.trim());
+  }
   if (partial.priceRange && partial.priceRange !== "all") {
     params.set("price", partial.priceRange);
   }
-  if (partial.sortBy && partial.sortBy !== "popular") {
+  if (partial.sortBy && partial.sortBy !== "newest") {
     params.set("sort", partial.sortBy);
   }
   if (partial.inStockOnly) {
     params.set("inStock", "1");
+  }
+  if (partial.page && partial.page > 1) {
+    params.set("page", String(partial.page));
   }
 
   const queryString = params.toString();
   return queryString ? `/products?${queryString}` : "/products";
 }
 
-export function getStockStatusInfo(stockCount: number): {
+export function getStockStatusInfo(
+  stockCount: number,
+  availableStock?: number | null
+): {
   label: string;
   tone: "in-stock" | "low-stock" | "out-of-stock";
   available: boolean;
@@ -168,9 +178,16 @@ export function getStockStatusInfo(stockCount: number): {
       available: false,
     };
   }
+  if (availableStock === null) {
+    return {
+      label: "In stock & ready to ship",
+      tone: "in-stock",
+      available: true,
+    };
+  }
   if (stockCount <= 5) {
     return {
-      label: `Low stock — only ${stockCount} left in studio batch`,
+      label: `Low stock — only ${stockCount} left`,
       tone: "low-stock",
       available: true,
     };

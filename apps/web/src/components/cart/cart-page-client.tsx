@@ -4,45 +4,65 @@ import * as React from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
+  AlertCircle,
+  AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
+  ArrowRight,
   Heart,
   Leaf,
   Minus,
   Plus,
+  RotateCcw,
   ShieldCheck,
   ShoppingBag,
   Trash2,
 } from "lucide-react";
-import { formatCurrencyFromCents } from "@/lib/format";
-import { useStorefront } from "@/components/providers/storefront-provider";
+import { useAuth } from "@/components/providers/auth-provider";
+import {
+  getCartItemKey,
+  useStorefront,
+} from "@/components/providers/storefront-provider";
+import { formatCurrencyFromCents, majorToCents } from "@/lib/format";
 import { Breadcrumbs } from "@/components/ui/breadcrumbs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-const FREE_SHIPPING_THRESHOLD_CENTS = 7500;
-const FLAT_SHIPPING_CENTS = 600;
+const FREE_SHIPPING_THRESHOLD_CENTS = 200000;
+const FLAT_SHIPPING_CENTS = 9900;
+const TAX_RATE = 0.05;
 
-/** Interactive shopping cart page with quantity updates, removal, and UI-only checkout preview. */
+/** Shopping cart page backed by server persistence for signed-in shoppers and localStorage for guests. */
 export function CartPageClient() {
+  const { isAuthenticated } = useAuth();
   const {
     isHydrated,
     bagItems,
+    cartStores,
+    cartLoading,
+    cartError,
+    cartWarnings,
+    hasBlockingCartIssues,
     totalBagCount,
     bagSubtotalCents,
+    bagCurrency,
     updateBagQuantity,
     removeFromBag,
     clearBag,
+    refreshCart,
     wishlistCount,
   } = useStorefront();
 
-  const [checkoutNoticeOpen, setCheckoutNoticeOpen] = React.useState(false);
+  const storeShippingCents = cartStores.reduce((sum, group) => {
+    const subtotalCents = majorToCents(group.subtotal);
+    if (subtotalCents === 0 || subtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS) {
+      return sum;
+    }
+    return sum + FLAT_SHIPPING_CENTS;
+  }, 0);
 
-  const qualifiesFreeShipping =
-    bagSubtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS;
-  const estimatedShippingCents =
-    bagItems.length === 0 || qualifiesFreeShipping ? 0 : FLAT_SHIPPING_CENTS;
-  const estimatedOrderTotalCents = bagSubtotalCents + estimatedShippingCents;
+  const estimatedTaxCents = Math.round(bagSubtotalCents * TAX_RATE);
+  const estimatedOrderTotalCents =
+    bagSubtotalCents + storeShippingCents + estimatedTaxCents;
   const remainingForFreeShippingCents = Math.max(
     0,
     FREE_SHIPPING_THRESHOLD_CENTS - bagSubtotalCents
@@ -63,22 +83,66 @@ export function CartPageClient() {
             Your Shopping Cart
           </h1>
           <p className="mt-1.5 text-sm text-ink-secondary">
-            {!isHydrated
-              ? "Loading your saved session items..."
-              : `${totalBagCount} ${totalBagCount === 1 ? "item" : "items"} gathered across independent stores`}
+            {!isHydrated || cartLoading
+              ? "Loading your saved cart items..."
+              : `${totalBagCount} ${totalBagCount === 1 ? "item" : "items"} across ${cartStores.length || 0} ${cartStores.length === 1 ? "storefront" : "storefronts"}`}
           </p>
         </div>
 
-        <Link
-          href="/products"
-          className="inline-flex items-center gap-2 text-sm font-semibold text-pine hover:text-pine-hover"
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          Continue Shopping
-        </Link>
+        <div className="flex items-center gap-4">
+          {isAuthenticated ? (
+            <button
+              type="button"
+              onClick={() => void refreshCart()}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-secondary hover:text-pine cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Revalidate Stock &amp; Price
+            </button>
+          ) : null}
+          <Link
+            href="/products"
+            className="inline-flex items-center gap-2 text-sm font-semibold text-pine hover:text-pine-hover"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            Continue Shopping
+          </Link>
+        </div>
       </div>
 
-      {!isHydrated ? (
+      {cartError ? (
+        <div
+          role="alert"
+          className="mt-6 flex items-center justify-between gap-3 rounded-2xl border border-[#e6cbc4] bg-[#fdf7f5] px-4 py-3 text-sm text-[#9a3b29]"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {cartError}
+          </span>
+          <Button variant="outline" size="sm" onClick={() => void refreshCart()}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
+      {cartWarnings.length > 0 ? (
+        <div
+          role="status"
+          className="mt-6 space-y-1.5 rounded-2xl border border-[#e8d5b5] bg-[#fdf8ef] px-4 py-3 text-xs text-[#8a5a19]"
+        >
+          <p className="flex items-center gap-1.5 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Cart updated with live store pricing &amp; availability:
+          </p>
+          <ul className="list-disc space-y-1 pl-5">
+            {cartWarnings.map((w, idx) => (
+              <li key={`${w.code}-${w.variantId ?? idx}`}>{w.message}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {!isHydrated || (cartLoading && bagItems.length === 0) ? (
         <div
           role="status"
           aria-label="Loading shopping cart"
@@ -131,128 +195,173 @@ export function CartPageClient() {
             <div className="flex items-center justify-between rounded-2xl border border-[#cfe0d4] bg-surface-sage px-4 py-3 text-xs font-medium text-pine">
               <span className="inline-flex items-center gap-2">
                 <Leaf className="h-4 w-4 shrink-0" aria-hidden="true" />
-                {qualifiesFreeShipping
-                  ? "Your order qualifies for free plastic-free carbon-measured shipping."
-                  : `Add ${formatCurrencyFromCents(remainingForFreeShippingCents)} more for free plastic-free shipping.`}
+                {cartStores.length > 1
+                  ? `Shopping from ${cartStores.length} independent stores · free shipping per store above ₹2,000.`
+                  : remainingForFreeShippingCents === 0
+                    ? "Your order qualifies for free plastic-free shipping."
+                    : `Add ${formatCurrencyFromCents(remainingForFreeShippingCents, bagCurrency)} more for free plastic-free shipping.`}
               </span>
             </div>
 
+            {hasBlockingCartIssues ? (
+              <div
+                role="alert"
+                className="rounded-2xl border border-[#e6cbc4] bg-[#fdf7f5] px-4 py-3 text-xs font-medium text-[#9a3b29]"
+              >
+                One or more items need your attention (out of stock, exceeds remaining stock, or unavailable) before checkout.
+              </div>
+            ) : null}
+
             <ul className="space-y-4">
-              {bagItems.map(({ product, quantity }) => (
-                <li
-                  key={product.id}
-                  className="flex flex-col gap-4 rounded-2xl border border-linen bg-white p-4 sm:flex-row sm:items-center sm:p-5"
-                >
-                  <Link
-                    href={`/products/${product.slug}`}
-                    className="relative aspect-square w-full shrink-0 overflow-hidden rounded-xl bg-surface-muted sm:h-28 sm:w-28"
+              {bagItems.map((entry) => {
+                const { product, quantity, cartItemId } = entry;
+                const itemKey = cartItemId ?? getCartItemKey(product);
+                const itemCurrency = product.currency ?? bagCurrency;
+                const maxAllowed = entry.maxQuantity ?? product.stockCount;
+                const isBlocked = Boolean(entry.blockingReason);
+
+                return (
+                  <li
+                    key={itemKey}
+                    className={`flex flex-col gap-4 rounded-2xl border bg-white p-4 sm:flex-row sm:items-center sm:p-5 ${
+                      isBlocked ? "border-[#e6cbc4]" : "border-linen"
+                    }`}
                   >
-                    <Image
-                      src={product.imageSrc}
-                      alt={product.imageAlt}
-                      fill
-                      sizes="(max-width: 640px) 100vw, 112px"
-                      className="object-cover"
-                    />
-                  </Link>
+                    <Link
+                      href={`/products/${product.slug}${product.storeSlug ? `?store=${encodeURIComponent(product.storeSlug)}` : ""}`}
+                      className="relative aspect-square w-full shrink-0 overflow-hidden rounded-xl bg-surface-muted sm:h-28 sm:w-28"
+                    >
+                      <Image
+                        src={product.imageSrc}
+                        alt={product.imageAlt}
+                        fill
+                        sizes="(max-width: 640px) 100vw, 112px"
+                        className="object-cover"
+                      />
+                    </Link>
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-medium text-pine">
-                          {product.categoryLabel} · by {product.storeName}
-                        </p>
-                        <h2 className="mt-0.5 font-display text-lg font-semibold text-ink">
-                          <Link
-                            href={`/products/${product.slug}`}
-                            className="hover:text-pine"
-                          >
-                            {product.name}
-                          </Link>
-                        </h2>
-                        <p className="mt-0.5 text-xs text-ink-secondary">
-                          {product.materialNote} · Unit price{" "}
-                          <span className="font-mono font-medium text-ink">
-                            {formatCurrencyFromCents(product.priceCents)}
-                          </span>
-                        </p>
-                      </div>
-
-                      <p className="font-mono text-base font-semibold text-ink">
-                        {formatCurrencyFromCents(
-                          product.priceCents * quantity
-                        )}
-                      </p>
-                    </div>
-
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-linen pt-3.5">
-                      <div className="flex items-center gap-3">
-                        <div className="inline-flex items-center rounded-full border border-linen bg-surface">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateBagQuantity(product.id, quantity - 1)
-                            }
-                            aria-label={`Decrease quantity of ${product.name}`}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-l-full text-ink-secondary hover:bg-white cursor-pointer"
-                          >
-                            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                          <span
-                            aria-label={`Quantity of ${product.name}`}
-                            className="min-w-8 text-center font-mono text-xs font-semibold text-ink"
-                          >
-                            {quantity}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateBagQuantity(product.id, quantity + 1)
-                            }
-                            disabled={quantity >= product.stockCount}
-                            aria-label={`Increase quantity of ${product.name}`}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-r-full text-ink-secondary hover:bg-white disabled:opacity-40 cursor-pointer"
-                          >
-                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-xs font-medium text-pine">
+                              by {product.storeName}
+                            </p>
+                            {entry.availabilityStatus === "low_stock" ? (
+                              <Badge variant="warm">Low stock</Badge>
+                            ) : entry.availabilityStatus === "out_of_stock" ||
+                              entry.availabilityStatus === "unavailable" ||
+                              entry.availabilityStatus === "insufficient_stock" ? (
+                              <Badge variant="neutral">Needs update</Badge>
+                            ) : (
+                              <Badge variant="eco">In stock</Badge>
+                            )}
+                          </div>
+                          <h2 className="mt-0.5 font-display text-lg font-semibold text-ink">
+                            <Link
+                              href={`/products/${product.slug}${product.storeSlug ? `?store=${encodeURIComponent(product.storeSlug)}` : ""}`}
+                              className="hover:text-pine"
+                            >
+                              {product.name}
+                            </Link>
+                          </h2>
+                          <p className="mt-0.5 text-xs text-ink-secondary">
+                            {product.variantTitle ? `${product.variantTitle} · ` : ""}
+                            {product.sku ? `SKU ${product.sku} · ` : ""}
+                            Unit price{" "}
+                            <span className="font-mono font-medium text-ink">
+                              {formatCurrencyFromCents(
+                                product.priceCents,
+                                itemCurrency
+                              )}
+                            </span>
+                          </p>
+                          {entry.blockingReason ? (
+                            <p className="mt-1.5 text-xs font-medium text-[#9a3b29]">
+                              {entry.blockingReason}
+                            </p>
+                          ) : null}
                         </div>
-                        <span className="text-xs text-ink-muted">
-                          {product.stockCount} in stock
-                        </span>
+
+                        <p className="font-mono text-base font-semibold text-ink">
+                          {formatCurrencyFromCents(
+                            product.priceCents * quantity,
+                            itemCurrency
+                          )}
+                        </p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => removeFromBag(product.id)}
-                        className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:bg-surface hover:text-[#9a3b29] cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        Remove
-                      </button>
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-linen pt-3.5">
+                        <div className="flex items-center gap-3">
+                          <div className="inline-flex items-center rounded-full border border-linen bg-surface">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateBagQuantity(itemKey, quantity - 1)
+                              }
+                              aria-label={`Decrease quantity of ${product.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-l-full text-ink-secondary hover:bg-white cursor-pointer"
+                            >
+                              <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            <span
+                              aria-label={`Quantity of ${product.name}`}
+                              className="min-w-8 text-center font-mono text-xs font-semibold text-ink"
+                            >
+                              {quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateBagQuantity(itemKey, quantity + 1)
+                              }
+                              disabled={maxAllowed <= 0 || quantity >= maxAllowed}
+                              aria-label={`Increase quantity of ${product.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-r-full text-ink-secondary hover:bg-white disabled:opacity-40 cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                          <span className="text-xs text-ink-muted">
+                            {product.availableStock === null ||
+                            product.availableStock === undefined
+                              ? "In stock"
+                              : `${Math.max(0, product.availableStock)} available`}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => removeFromBag(itemKey)}
+                          className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink-secondary transition-colors hover:bg-surface hover:text-[#9a3b29] cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Remove
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
 
             <div className="flex justify-end">
-              <Button variant="ghost" size="sm" onClick={clearBag}>
+              <Button variant="ghost" size="sm" onClick={() => clearBag()}>
                 Clear Cart
               </Button>
             </div>
           </section>
 
           {/* Order Summary Sidebar */}
-          <aside
-            aria-label="Order summary"
-            className="lg:col-span-4"
-          >
+          <aside aria-label="Order summary" className="lg:col-span-4">
             <div className="sticky top-24 rounded-3xl border border-linen bg-surface/75 p-6">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-xl font-semibold text-ink">
                   Order Summary
                 </h2>
-                <Badge variant="neutral">UI Preview</Badge>
+                <Badge variant="eco">
+                  {isAuthenticated ? "Synced Cart" : "Guest Bag"}
+                </Badge>
               </div>
 
               <dl className="mt-5 space-y-3 border-t border-linen pt-4 text-sm">
@@ -262,7 +371,7 @@ export function CartPageClient() {
                     {totalBagCount === 1 ? "item" : "items"})
                   </dt>
                   <dd className="font-mono font-semibold text-ink">
-                    {formatCurrencyFromCents(bagSubtotalCents)}
+                    {formatCurrencyFromCents(bagSubtotalCents, bagCurrency)}
                   </dd>
                 </div>
 
@@ -271,38 +380,54 @@ export function CartPageClient() {
                     Plastic-Free Shipping (Est.)
                   </dt>
                   <dd className="font-mono font-semibold text-pine">
-                    {estimatedShippingCents === 0
+                    {storeShippingCents === 0
                       ? "Free"
-                      : formatCurrencyFromCents(estimatedShippingCents)}
+                      : formatCurrencyFromCents(storeShippingCents, bagCurrency)}
                   </dd>
                 </div>
 
                 <div className="flex items-center justify-between">
-                  <dt className="text-ink-secondary">Estimated Tax</dt>
-                  <dd className="text-xs text-ink-muted">
-                    Calculated at checkout
+                  <dt className="text-ink-secondary">Estimated Tax (5%)</dt>
+                  <dd className="font-mono text-sm font-medium text-ink">
+                    {formatCurrencyFromCents(estimatedTaxCents, bagCurrency)}
                   </dd>
                 </div>
 
                 <div className="flex items-center justify-between border-t border-linen pt-4 text-base">
                   <dt className="font-semibold text-ink">
-                    Estimated Order Total
+                    Estimated Total
                   </dt>
                   <dd className="font-mono text-xl font-semibold text-ink">
-                    {formatCurrencyFromCents(estimatedOrderTotalCents)}
+                    {formatCurrencyFromCents(
+                      estimatedOrderTotalCents,
+                      bagCurrency
+                    )}
                   </dd>
                 </div>
               </dl>
 
               <div className="mt-6 space-y-3">
-                <Button
-                  variant="primary"
-                  size="lg"
-                  className="w-full"
-                  onClick={() => setCheckoutNoticeOpen((open) => !open)}
-                >
-                  Proceed to Checkout
-                </Button>
+                {hasBlockingCartIssues ? (
+                  <Button variant="primary" size="lg" className="w-full" disabled>
+                    Resolve Stock Issues to Checkout
+                  </Button>
+                ) : isAuthenticated ? (
+                  <Link
+                    href="/checkout"
+                    className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-pine px-6 text-sm font-semibold text-white transition-colors hover:bg-pine-hover"
+                  >
+                    Proceed to Checkout
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                ) : (
+                  <Link
+                    href="/login?next=%2Fcheckout"
+                    className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-pine px-6 text-sm font-semibold text-white transition-colors hover:bg-pine-hover"
+                  >
+                    Sign in to Checkout
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                )}
 
                 <Link
                   href="/products"
@@ -312,29 +437,12 @@ export function CartPageClient() {
                 </Link>
               </div>
 
-              {checkoutNoticeOpen ? (
-                <div
-                  role="status"
-                  className="mt-4 rounded-2xl border border-[#cfe0d4] bg-white p-4 text-xs leading-relaxed text-ink-secondary"
-                >
-                  <p className="flex items-center gap-1.5 font-semibold text-pine">
-                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                    UI-Only Checkout Flow
-                  </p>
-                  <p className="mt-1">
-                    Server-side price validation, stock reservations, and
-                    payment processing connect in the backend integration phase.
-                    No payment was processed.
-                  </p>
-                </div>
-              ) : null}
-
               <p className="mt-5 flex items-center gap-2 text-xs text-ink-muted">
                 <ShieldCheck
                   className="h-4 w-4 shrink-0 text-pine"
                   aria-hidden="true"
                 />
-                Direct fulfillment from verified independent StoreSide makers.
+                Final totals and inventory are re-verified by the StoreSide backend at checkout.
               </p>
             </div>
           </aside>

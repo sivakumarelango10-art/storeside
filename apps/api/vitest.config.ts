@@ -40,6 +40,7 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['test/**/*.spec.ts', 'src/**/*.spec.ts'],
+    setupFiles: ['test/vitest.setup.ts'],
     environment: 'node',
   },
   plugins: [nestTypeScriptPlugin()],

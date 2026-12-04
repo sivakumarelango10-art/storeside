@@ -1,13 +1,6 @@
 /** Shared catalog, filtering, and storefront domain types for StoreSide. */
 
-export type CategorySlug =
-  | "all"
-  | "tableware"
-  | "textiles"
-  | "skincare"
-  | "carry"
-  | "workspace"
-  | "tea";
+export type CategorySlug = string;
 
 export type ProductSortOption =
   | "popular"
@@ -28,8 +21,20 @@ export interface ProductSpec {
   value: string;
 }
 
+export interface ProductVariantView {
+  id: string;
+  title: string;
+  sku: string;
+  priceCents: number;
+  compareAtCents?: number;
+  options: Record<string, unknown>;
+  isDefault: boolean;
+  availableStock: number | null;
+  inStock: boolean;
+}
+
 export interface ShoppingCategory {
-  id: Exclude<CategorySlug, "all">;
+  id: string;
   name: string;
   tagline: string;
   itemCountLabel: string;
@@ -41,14 +46,17 @@ export interface Product {
   id: string;
   slug: string;
   name: string;
-  category: Exclude<CategorySlug, "all">;
+  category: string;
   categoryLabel: string;
+  storeId?: string;
+  storeSlug?: string;
   storeName: string;
   storeHandle: string;
   storeLocation: string;
   storeEcoPledge: string;
   priceCents: number;
   compareAtCents?: number;
+  currency?: string;
   rating: string;
   reviewCount: number;
   popularityScore: number;
@@ -60,6 +68,13 @@ export interface Product {
   sustainabilityHighlights: string[];
   specs: ProductSpec[];
   stockCount: number;
+  inStock?: boolean;
+  availableStock?: number | null;
+  defaultVariantId?: string | null;
+  variantId?: string;
+  variantTitle?: string;
+  sku?: string;
+  variants?: ProductVariantView[];
   imageSrc: string;
   imageAlt: string;
   gallery: ProductImage[];
@@ -87,7 +102,7 @@ export interface TrendingCollection {
   ecoHighlight: string;
   imageSrc: string;
   imageAlt: string;
-  filterCategory: Exclude<CategorySlug, "all">;
+  filterCategory: string;
 }
 
 export interface IndependentSeller {

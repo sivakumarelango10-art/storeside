@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 interface ProductCardProps {
   product: Product;
   isWishlisted: boolean;
-  onToggleWishlist: (productId: string) => void;
+  onToggleWishlist: (product: Product) => void;
   onAddToBag: (product: Product) => void;
 }
 
@@ -61,7 +61,7 @@ export function ProductCard({
 
         <button
           type="button"
-          onClick={() => onToggleWishlist(product.id)}
+          onClick={() => onToggleWishlist(product)}
           aria-pressed={isWishlisted}
           aria-label={
             isWishlisted
@@ -88,19 +88,25 @@ export function ProductCard({
             <span className="truncate font-medium text-pine">
               {product.categoryLabel}
             </span>
-            <span className="inline-flex shrink-0 items-center gap-1 font-medium text-ink">
-              <Star
-                className="h-3.5 w-3.5 fill-amber-warm text-amber-warm"
-                aria-hidden="true"
-              />
-              {product.rating}
-              <span className="text-ink-muted">({product.reviewCount})</span>
-            </span>
+            {product.reviewCount > 0 ? (
+              <span className="inline-flex shrink-0 items-center gap-1 font-medium text-ink">
+                <Star
+                  className="h-3.5 w-3.5 fill-amber-warm text-amber-warm"
+                  aria-hidden="true"
+                />
+                {product.rating}
+                <span className="text-ink-muted">({product.reviewCount})</span>
+              </span>
+            ) : (
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-pine">
+                {product.currency ?? "INR"}
+              </span>
+            )}
           </div>
 
           <h3 className="mt-1.5 font-display text-lg font-semibold leading-snug text-ink">
             <Link
-              href={`/products/${product.slug}`}
+              href={`/products/${product.slug}${product.storeSlug ? `?store=${encodeURIComponent(product.storeSlug)}` : ""}`}
               className="transition-colors hover:text-pine focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine"
             >
               {product.name}
@@ -108,18 +114,35 @@ export function ProductCard({
           </h3>
 
           <p className="mt-1 text-xs text-ink-secondary">
-            by {product.storeName} · {product.materialNote}
+            by{" "}
+            {product.storeSlug ? (
+              <Link
+                href={`/stores/${encodeURIComponent(product.storeSlug)}`}
+                className="font-medium text-ink hover:text-pine hover:underline"
+              >
+                {product.storeName}
+              </Link>
+            ) : (
+              product.storeName
+            )}{" "}
+            · {product.materialNote}
           </p>
         </div>
 
         <div className="mt-5 flex items-center justify-between gap-3 border-t border-linen pt-4">
           <div className="flex items-baseline gap-2">
             <span className="font-mono text-base font-semibold text-ink">
-              {formatCurrencyFromCents(product.priceCents)}
+              {formatCurrencyFromCents(
+                product.priceCents,
+                product.currency ?? "INR"
+              )}
             </span>
             {product.compareAtCents ? (
               <span className="font-mono text-xs text-ink-muted line-through">
-                {formatCurrencyFromCents(product.compareAtCents)}
+                {formatCurrencyFromCents(
+                  product.compareAtCents,
+                  product.currency ?? "INR"
+                )}
               </span>
             ) : null}
           </div>
