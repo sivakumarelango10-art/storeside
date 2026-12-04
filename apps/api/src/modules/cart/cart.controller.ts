@@ -3,193 +3,109 @@ import {
   Controller,
   Delete,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
-  Req,
+  Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiHeader, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiConflictResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiQuery,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { OptionalAuth } from '../../common/decorators/optional-auth.decorator';
-import { ok } from '../../common/dto/api-response.dto';
-import {
-  AuthenticatedRequest,
-  AuthenticatedUser,
-} from '../../common/interfaces/authenticated-user.interface';
-import { extractRequestAuditMeta } from '../../common/utils/request-context';
+import { ApiErrorResponseDto, ok } from '../../common/dto/api-response.dto';
+import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { CartService } from './cart.service';
-import {
-  AddCartItemDto,
-  CartMergeResponseDto,
-  CartResponseDto,
-  UpdateCartItemDto,
-} from './dto/cart.dto';
+import { AddCartItemDto, CartResponseDto, MergeCartDto, UpdateCartItemDto } from './dto/cart.dto';
 
-@ApiTags('Storefront Cart')
-@Controller('storefront/:storeSlug/carts')
+@ApiTags('Shopping Cart')
+@ApiBearerAuth('supabase-jwt')
+@Controller('cart')
 export class CartController {
   constructor(private readonly cartService: CartService) {}
 
-  @Post()
-  @OptionalAuth()
-  @ApiBearerAuth()
-  @ApiHeader({ name: 'X-Cart-Session', required: false, description: 'Guest cart session token' })
-  @ApiParam({ name: 'storeSlug', type: String })
+  @Get()
   @ApiOperation({
-    summary: 'Get or create an active storefront cart for a customer or guest session',
+    summary: 'Get the authenticated customer persistent cart with live stock and pricing',
   })
-  async getOrCreateCart(
-    @Param('storeSlug') storeSlug: string,
-    @CurrentUser() user: AuthenticatedUser | undefined,
-    @Headers('x-cart-session') sessionHeader: string | undefined,
-    @Req() req: AuthenticatedRequest,
-  ): Promise<{ data: CartResponseDto }> {
-    const cart = await this.cartService.getOrCreateCart(
-      storeSlug,
-      user,
-      sessionHeader,
-      extractRequestAuditMeta(req),
-    );
+  @ApiOkResponse({ type: CartResponseDto })
+  @ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
+  async getCart(@CurrentUser() user: AuthenticatedUser) {
+    const cart = await this.cartService.getCart(user);
     return ok(cart);
   }
 
-  @Get('current')
-  @OptionalAuth()
-  @ApiBearerAuth()
-  @ApiHeader({ name: 'X-Cart-Session', required: false, description: 'Guest cart session token' })
-  @ApiParam({ name: 'storeSlug', type: String })
-  @ApiOperation({
-    summary: 'Fetch the current active cart with live price and inventory evaluation',
-  })
-  async getCurrentCart(
-    @Param('storeSlug') storeSlug: string,
-    @CurrentUser() user: AuthenticatedUser | undefined,
-    @Headers('x-cart-session') sessionHeader: string | undefined,
-  ): Promise<{ data: CartResponseDto }> {
-    const cart = await this.cartService.getCurrentCart(storeSlug, user, sessionHeader);
+  @Post('items')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Add a variant to the authenticated customer cart' })
+  @ApiOkResponse({ type: CartResponseDto })
+  @ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
+  @ApiNotFoundResponse({ type: ApiErrorResponseDto })
+  @ApiConflictResponse({ type: ApiErrorResponseDto })
+  async addItem(@CurrentUser() user: AuthenticatedUser, @Body() dto: AddCartItemDto) {
+    const cart = await this.cartService.addItem(user, dto);
     return ok(cart);
   }
 
-  @Post('current/items')
-  @OptionalAuth()
-  @ApiBearerAuth()
-  @ApiHeader({ name: 'X-Cart-Session', required: false, description: 'Guest cart session token' })
-  @ApiParam({ name: 'storeSlug', type: String })
-  @ApiOperation({ summary: 'Add a product variant quantity to the current cart' })
-  async addItem(
-    @Param('storeSlug') storeSlug: string,
-    @CurrentUser() user: AuthenticatedUser | undefined,
-    @Headers('x-cart-session') sessionHeader: string | undefined,
-    @Body() dto: AddCartItemDto,
-    @Req() req: AuthenticatedRequest,
-  ): Promise<{ data: CartResponseDto }> {
-    const cart = await this.cartService.addItem(
-      storeSlug,
-      user,
-      sessionHeader,
-      dto,
-      extractRequestAuditMeta(req),
-    );
-    return ok(cart);
-  }
-
-  @Patch('current/items/:itemId')
-  @OptionalAuth()
-  @ApiBearerAuth()
-  @ApiHeader({ name: 'X-Cart-Session', required: false, description: 'Guest cart session token' })
-  @ApiParam({ name: 'storeSlug', type: String })
-  @ApiParam({ name: 'itemId', format: 'uuid' })
-  @ApiOperation({ summary: 'Update a cart line item quantity' })
-  async updateItemQuantity(
-    @Param('storeSlug') storeSlug: string,
+  @Patch('items/:itemId')
+  @ApiOperation({ summary: 'Update quantity for an item in the customer cart (0 removes item)' })
+  @ApiOkResponse({ type: CartResponseDto })
+  @ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
+  @ApiNotFoundResponse({ type: ApiErrorResponseDto })
+  @ApiConflictResponse({ type: ApiErrorResponseDto })
+  async updateItem(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('itemId', new ParseUUIDPipe()) itemId: string,
-    @CurrentUser() user: AuthenticatedUser | undefined,
-    @Headers('x-cart-session') sessionHeader: string | undefined,
     @Body() dto: UpdateCartItemDto,
-    @Req() req: AuthenticatedRequest,
-  ): Promise<{ data: CartResponseDto }> {
-    const cart = await this.cartService.updateItemQuantity(
-      storeSlug,
-      user,
-      sessionHeader,
-      itemId,
-      dto,
-      extractRequestAuditMeta(req),
-    );
+  ) {
+    const cart = await this.cartService.updateItemQuantity(user, itemId, dto);
     return ok(cart);
   }
 
-  @Delete('current/items/:itemId')
-  @OptionalAuth()
-  @ApiBearerAuth()
-  @ApiHeader({ name: 'X-Cart-Session', required: false, description: 'Guest cart session token' })
-  @ApiParam({ name: 'storeSlug', type: String })
-  @ApiParam({ name: 'itemId', format: 'uuid' })
-  @ApiOperation({ summary: 'Remove a line item from the current cart' })
+  @Delete('items/:itemId')
+  @ApiOperation({ summary: 'Remove an item from the customer cart' })
+  @ApiOkResponse({ type: CartResponseDto })
+  @ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
+  @ApiNotFoundResponse({ type: ApiErrorResponseDto })
   async removeItem(
-    @Param('storeSlug') storeSlug: string,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('itemId', new ParseUUIDPipe()) itemId: string,
-    @CurrentUser() user: AuthenticatedUser | undefined,
-    @Headers('x-cart-session') sessionHeader: string | undefined,
-    @Req() req: AuthenticatedRequest,
-  ): Promise<{ data: CartResponseDto }> {
-    const cart = await this.cartService.removeItem(
-      storeSlug,
-      user,
-      sessionHeader,
-      itemId,
-      extractRequestAuditMeta(req),
-    );
+  ) {
+    const cart = await this.cartService.removeItem(user, itemId);
     return ok(cart);
   }
 
-  @Delete('current')
-  @OptionalAuth()
-  @ApiBearerAuth()
-  @ApiHeader({ name: 'X-Cart-Session', required: false, description: 'Guest cart session token' })
-  @ApiParam({ name: 'storeSlug', type: String })
-  @ApiOperation({ summary: 'Remove all items from the current cart' })
+  @Delete()
+  @ApiOperation({
+    summary: 'Clear all items in the customer cart (optionally scoped to one store)',
+  })
+  @ApiQuery({ name: 'storeId', required: false })
+  @ApiOkResponse({ type: CartResponseDto })
+  @ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
   async clearCart(
-    @Param('storeSlug') storeSlug: string,
-    @CurrentUser() user: AuthenticatedUser | undefined,
-    @Headers('x-cart-session') sessionHeader: string | undefined,
-    @Req() req: AuthenticatedRequest,
-  ): Promise<{ data: CartResponseDto }> {
-    const cart = await this.cartService.clearCart(
-      storeSlug,
-      user,
-      sessionHeader,
-      extractRequestAuditMeta(req),
-    );
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('storeId', new ParseUUIDPipe({ optional: true })) storeId?: string,
+  ) {
+    const cart = await this.cartService.clearCart(user, storeId);
     return ok(cart);
   }
 
   @Post('merge')
   @HttpCode(HttpStatus.OK)
-  @ApiBearerAuth()
-  @ApiHeader({
-    name: 'X-Cart-Session',
-    required: true,
-    description: 'Guest cart session token to merge',
-  })
-  @ApiParam({ name: 'storeSlug', type: String })
-  @ApiOperation({ summary: 'Merge a guest cart into the authenticated customer cart' })
-  async mergeGuestCart(
-    @Param('storeSlug') storeSlug: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Headers('x-cart-session') sessionHeader: string | undefined,
-    @Req() req: AuthenticatedRequest,
-  ): Promise<{ data: CartMergeResponseDto }> {
-    const merged = await this.cartService.mergeGuestCart(
-      storeSlug,
-      user,
-      sessionHeader,
-      extractRequestAuditMeta(req),
-    );
-    return ok(merged);
+  @ApiOperation({ summary: 'Safely merge guest bag items into the authenticated customer cart' })
+  @ApiOkResponse({ type: CartResponseDto })
+  @ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
+  async mergeGuestCart(@CurrentUser() user: AuthenticatedUser, @Body() dto: MergeCartDto) {
+    const cart = await this.cartService.mergeGuestCart(user, dto);
+    return ok(cart);
   }
 }

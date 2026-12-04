@@ -1,0 +1,22 @@
+{
+  "name": "storeside",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@12.25.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter web dev",
+    "build": "pnpm --filter web --filter @storeside/api run build",
+    "lint": "pnpm --filter web --filter @storeside/api run lint",
+    "typecheck": "pnpm --filter web --filter @storeside/api run typecheck",
+    "test": "pnpm --filter @storeside/api test",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2",
+    "turbo": "^2.5.6",
+    "typescript": "^5.9.3"
+  }
+}

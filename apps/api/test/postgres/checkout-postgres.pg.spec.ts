@@ -17,7 +17,7 @@ import { AuthenticatedUser } from '../../src/common/interfaces/authenticated-use
 import { validateEnv, ValidatedEnv } from '../../src/config/env.validation';
 import { PrismaService } from '../../src/database/prisma.service';
 import { AuditService } from '../../src/modules/audit/audit.service';
-import { CartService } from '../../src/modules/cart/cart.service';
+import { StorefrontCartService } from '../../src/modules/cart/storefront-cart.service';
 import { StorefrontCustomerHelper } from '../../src/modules/cart/storefront-customer.helper';
 import { CheckoutService } from '../../src/modules/checkout/checkout.service';
 import { CheckoutSessionResponseDto } from '../../src/modules/checkout/dto/checkout.dto';
@@ -58,8 +58,8 @@ describe('Module 6: Live PostgreSQL 17 Cart, Checkout, Price Snapshot & Atomic R
   let inventoryServiceA: InventoryService;
   let reservationsServiceA: ReservationsService;
   let reservationsServiceB: ReservationsService;
-  let cartServiceA: CartService;
-  let cartServiceB: CartService;
+  let cartServiceA: StorefrontCartService;
+  let cartServiceB: StorefrontCartService;
   let checkoutServiceA: CheckoutService;
   let checkoutServiceB: CheckoutService;
   let schedulerA: ReservationExpiryScheduler;
@@ -82,8 +82,8 @@ describe('Module 6: Live PostgreSQL 17 Cart, Checkout, Price Snapshot & Atomic R
     const helperA = new StorefrontCustomerHelper(prismaA);
     const helperB = new StorefrontCustomerHelper(prismaB);
 
-    cartServiceA = new CartService(prismaA, auditA, helperA, reservationsServiceA);
-    cartServiceB = new CartService(prismaB, auditB, helperB, reservationsServiceB);
+    cartServiceA = new StorefrontCartService(prismaA, auditA, helperA, reservationsServiceA);
+    cartServiceB = new StorefrontCartService(prismaB, auditB, helperB, reservationsServiceB);
 
     checkoutServiceA = new CheckoutService(prismaA, auditA, helperA, reservationsServiceA);
     checkoutServiceB = new CheckoutService(prismaB, auditB, helperB, reservationsServiceB);

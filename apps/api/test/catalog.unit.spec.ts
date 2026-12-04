@@ -1,159 +1,251 @@
-import { Prisma } from '@prisma/client';
-import { describe, expect, it } from 'vitest';
-import {
-  buildStoragePublicUrl,
-  formatOptionalMoney,
-  formatRequiredMoney,
-  normalizeMoneyInput,
-  parseOptionalBooleanQuery,
-  parseOptionalNumberQuery,
-  parseOptionalUuidListQuery,
-  toSafeNullableNumber,
-} from '../src/modules/catalog/catalog.utils';
-import { buildCategoryTree } from '../src/modules/categories/categories.service';
-import { CategoryDto } from '../src/modules/categories/dto/category-response.dto';
-import { assertValidProductMediaPath } from '../src/modules/products/media.service';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { InventoryMovementReason, ProductStatus, SubscriptionStatus } from '@prisma/client';
+import { describe, expect, it, vi } from 'vitest';
+import { PrismaService } from '../src/database/prisma.service';
+import { AuditService } from '../src/modules/audit/audit.service';
+import { CatalogService } from '../src/modules/catalog/catalog.service';
+import { SupabaseService } from '../src/modules/supabase/supabase.service';
 
-describe('Catalog utilities and category hierarchy', () => {
-  it('formats Prisma Decimal money values as exact two-decimal strings', () => {
-    expect(formatRequiredMoney(new Prisma.Decimal('499'))).toBe('499.00');
-    expect(formatRequiredMoney(new Prisma.Decimal('1299.5'))).toBe('1299.50');
-    expect(formatRequiredMoney('0.1')).toBe('0.10');
-    expect(formatOptionalMoney(null)).toBeNull();
-    expect(formatOptionalMoney(undefined)).toBeNull();
-    expect(formatOptionalMoney(new Prisma.Decimal('750.25'))).toBe('750.25');
-  });
+const STORE_ID = '40000000-0000-4000-8000-000000000001';
+const PRODUCT_ID = '60000000-0000-4000-8000-000000000001';
+const VARIANT_ID = '70000000-0000-4000-8000-000000000001';
+const ACTOR_ID = '30000000-0000-4000-8000-000000000001';
 
-  it('normalizes money inputs cleanly without truncating 3-decimal invalid numbers', () => {
-    expect(normalizeMoneyInput(' 499.00 ')).toBe('499.00');
-    expect(normalizeMoneyInput('')).toBeUndefined();
-    expect(normalizeMoneyInput(499)).toBe('499');
-    expect(normalizeMoneyInput(12.345)).toBe('12.345');
-  });
+function createSupabaseStub() {
+  return {
+    getPublicProductMediaUrl: (path: string) =>
+      `https://test.supabase.co/storage/v1/object/public/product-media/${path}`,
+    createSignedProductMediaUpload: vi.fn().mockImplementation(async (storagePath: string) => ({
+      signedUrl: `https://test.supabase.co/storage/v1/upload/sign/product-media/${storagePath}?token=tok`,
+      token: 'tok',
+      path: storagePath,
+      publicUrl: `https://test.supabase.co/storage/v1/object/public/product-media/${storagePath}`,
+    })),
+    removeProductMediaObject: vi.fn().mockResolvedValue(undefined),
+  } as unknown as SupabaseService;
+}
 
-  it('parses strict query filter transforms explicitly', () => {
-    expect(parseOptionalBooleanQuery('true')).toBe(true);
-    expect(parseOptionalBooleanQuery('FALSE')).toBe(false);
-    expect(parseOptionalBooleanQuery('')).toBeUndefined();
-    expect(parseOptionalBooleanQuery('invalid')).toBe('invalid');
-
-    expect(parseOptionalNumberQuery('150.5')).toBe(150.5);
-    expect(parseOptionalNumberQuery('')).toBeUndefined();
-    expect(parseOptionalNumberQuery('abc')).toBe('abc');
-
-    const u1 = '50000000-0000-4000-8000-000000000001';
-    const u2 = '50000000-0000-4000-8000-000000000002';
-    expect(parseOptionalUuidListQuery(`${u1}, ${u2}`)).toEqual([u1, u2]);
-    expect(parseOptionalUuidListQuery([u1, u2])).toEqual([u1, u2]);
-    expect(parseOptionalUuidListQuery('')).toBeUndefined();
-  });
-
-  it('converts BigInt media size safely and builds canonical public URLs', () => {
-    expect(toSafeNullableNumber(BigInt(204800))).toBe(204800);
-    expect(toSafeNullableNumber(null)).toBeNull();
-    expect(
-      buildStoragePublicUrl(
-        'https://rappwdbklagqnnadytav.supabase.co/',
-        'product-media',
-        'stores/s1/products/p1/img.webp',
-      ),
-    ).toBe(
-      'https://rappwdbklagqnnadytav.supabase.co/storage/v1/object/public/product-media/stores/s1/products/p1/img.webp',
+describe('Phase 2 Unit Tests: CatalogService', () => {
+  it('rejects storefront queries where minPrice exceeds maxPrice', async () => {
+    const service = new CatalogService(
+      {} as PrismaService,
+      new AuditService({} as PrismaService),
+      createSupabaseStub(),
     );
+
+    await expect(
+      service.listStorefrontProducts({
+        page: 1,
+        limit: 12,
+        sortOrder: 'desc' as never,
+        minPrice: 500,
+        maxPrice: 100,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('builds nested category trees while keeping orphan nodes at root', () => {
-    const now = new Date();
-    const flat: CategoryDto[] = [
-      {
-        id: 'c1',
-        storeId: 's1',
-        parentId: null,
-        name: 'Homeware',
-        slug: 'homeware',
-        description: null,
-        sortOrder: 0,
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
+  it('rejects inventory adjustments that would make stock negative or below reserved', async () => {
+    const txClient = {
+      product: {
+        findFirst: vi.fn().mockResolvedValue({ id: PRODUCT_ID }),
       },
-      {
-        id: 'c2',
-        storeId: 's1',
-        parentId: 'c1',
-        name: 'Mugs',
-        slug: 'mugs',
-        description: null,
-        sortOrder: 1,
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
+      productVariant: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: VARIANT_ID,
+          productId: PRODUCT_ID,
+          storeId: STORE_ID,
+          inventoryItem: {
+            id: 'inv-1',
+            variantId: VARIANT_ID,
+            onHand: 5,
+            reserved: 3,
+            lowStockThreshold: 2,
+            trackInventory: true,
+            updatedAt: new Date(),
+          },
+        }),
       },
-      {
-        id: 'c3',
-        storeId: 's1',
-        parentId: 'missing-inactive-parent',
-        name: 'Standalone',
-        slug: 'standalone',
-        description: null,
-        sortOrder: 2,
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
-      },
-    ];
+    };
+    const mockPrisma = {
+      $transaction: vi.fn(async (cb: (tx: typeof txClient) => Promise<unknown>) => cb(txClient)),
+    } as unknown as PrismaService;
 
-    const tree = buildCategoryTree(flat);
-    expect(tree).toHaveLength(2);
-    expect(tree[0]!.id).toBe('c1');
-    expect(tree[0]!.children).toHaveLength(1);
-    expect(tree[0]!.children![0]!.id).toBe('c2');
-    expect(tree[1]!.id).toBe('c3');
+    const service = new CatalogService(
+      mockPrisma,
+      new AuditService(mockPrisma),
+      createSupabaseStub(),
+    );
+
+    await expect(
+      service.adjustVariantInventory(
+        STORE_ID,
+        PRODUCT_ID,
+        VARIANT_ID,
+        ACTOR_ID,
+        { delta: -6, reason: InventoryMovementReason.adjustment },
+        { ipAddress: null, userAgent: null },
+      ),
+    ).rejects.toMatchObject({
+      response: { code: 'INVALID_INVENTORY_ADJUSTMENT' },
+    });
+
+    await expect(
+      service.adjustVariantInventory(
+        STORE_ID,
+        PRODUCT_ID,
+        VARIANT_ID,
+        ACTOR_ID,
+        { delta: -3, reason: InventoryMovementReason.adjustment },
+        { ipAddress: null, userAgent: null },
+      ),
+    ).rejects.toMatchObject({
+      response: { code: 'INVALID_INVENTORY_ADJUSTMENT' },
+    });
   });
 
-  it('accepts tenant-scoped media storage paths and rejects traversal or foreign store paths', () => {
-    const storeId = '40000000-0000-4000-8000-000000000001';
-    const otherStoreId = '40000000-0000-4000-8000-000000000002';
-    const productId = '60000000-0000-4000-8000-000000000001';
+  it('enforces max_products subscription entitlement when creating products', async () => {
+    const txClient = {
+      subscription: {
+        findFirst: vi.fn().mockResolvedValue({
+          status: SubscriptionStatus.active,
+          plan: {
+            entitlements: [{ key: 'max_products', limitValue: 25, featureEnabled: true }],
+          },
+        }),
+      },
+      product: {
+        count: vi.fn().mockResolvedValue(25),
+      },
+    };
+    const mockPrisma = {
+      $transaction: vi.fn(async (cb: (tx: typeof txClient) => Promise<unknown>) => cb(txClient)),
+    } as unknown as PrismaService;
 
-    expect(() =>
-      assertValidProductMediaPath(
-        storeId,
-        productId,
-        `stores/${storeId}/products/${productId}/hero.webp`,
-      ),
-    ).not.toThrow();
+    const service = new CatalogService(
+      mockPrisma,
+      new AuditService(mockPrisma),
+      createSupabaseStub(),
+    );
 
-    expect(() =>
-      assertValidProductMediaPath(
-        storeId,
-        productId,
-        `stores/${otherStoreId}/products/${productId}/hero.webp`,
+    await expect(
+      service.createProduct(
+        STORE_ID,
+        ACTOR_ID,
+        {
+          title: 'Overflow Product',
+          slug: 'overflow-product',
+          basePrice: 1200,
+          status: ProductStatus.draft,
+        },
+        { ipAddress: null, userAgent: null },
       ),
-    ).toThrow();
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
 
-    expect(() =>
-      assertValidProductMediaPath(
-        storeId,
-        productId,
-        `stores/${storeId}/products/${productId}/../secret/hero.webp`,
-      ),
-    ).toThrow();
+  it('rejects product media registration when storagePath escapes store/product scope', async () => {
+    const service = new CatalogService(
+      {} as PrismaService,
+      new AuditService({} as PrismaService),
+      createSupabaseStub(),
+    );
 
-    expect(() =>
-      assertValidProductMediaPath(
-        storeId,
-        productId,
-        `stores/${storeId}/products/${productId}/script.svg`,
+    await expect(
+      service.registerProductMedia(
+        STORE_ID,
+        PRODUCT_ID,
+        ACTOR_ID,
+        {
+          storagePath: `stores/other-store/products/${PRODUCT_ID}/evil.jpg`,
+          mimeType: 'image/jpeg',
+          sizeBytes: 1024,
+        },
+        { ipAddress: null, userAgent: null },
       ),
-    ).toThrow();
+    ).rejects.toBeInstanceOf(BadRequestException);
 
-    expect(() =>
-      assertValidProductMediaPath(
-        'not-a-uuid',
-        productId,
-        `stores/${storeId}/products/${productId}/hero.webp`,
+    await expect(
+      service.registerProductMedia(
+        STORE_ID,
+        PRODUCT_ID,
+        ACTOR_ID,
+        {
+          storagePath: `stores/${STORE_ID}/products/${PRODUCT_ID}/../escape.jpg`,
+          mimeType: 'image/jpeg',
+          sizeBytes: 1024,
+        },
+        { ipAddress: null, userAgent: null },
       ),
-    ).toThrow();
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('acquires a FOR UPDATE row lock and re-reads inventory before applying adjustments', async () => {
+    const queryRawUnsafe = vi.fn().mockResolvedValue([{ id: 'inv-1' }]);
+    const findUnique = vi.fn().mockResolvedValue({
+      id: 'inv-1',
+      variantId: VARIANT_ID,
+      onHand: 4,
+      reserved: 3,
+      lowStockThreshold: 2,
+      trackInventory: true,
+      updatedAt: new Date(),
+    });
+    const update = vi.fn();
+
+    const txClient = {
+      $queryRawUnsafe: queryRawUnsafe,
+      product: {
+        findFirst: vi.fn().mockResolvedValue({ id: PRODUCT_ID }),
+      },
+      productVariant: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: VARIANT_ID,
+          productId: PRODUCT_ID,
+          storeId: STORE_ID,
+          // Stale snapshot read before FOR UPDATE (onHand: 10) vs locked row (onHand: 4, reserved: 3)
+          inventoryItem: {
+            id: 'inv-1',
+            variantId: VARIANT_ID,
+            onHand: 10,
+            reserved: 3,
+            lowStockThreshold: 2,
+            trackInventory: true,
+            updatedAt: new Date(),
+          },
+        }),
+      },
+      inventoryItem: {
+        findUnique,
+        update,
+      },
+    };
+    const mockPrisma = {
+      $transaction: vi.fn(async (cb: (tx: typeof txClient) => Promise<unknown>) => cb(txClient)),
+    } as unknown as PrismaService;
+
+    const service = new CatalogService(
+      mockPrisma,
+      new AuditService(mockPrisma),
+      createSupabaseStub(),
+    );
+
+    await expect(
+      service.adjustVariantInventory(
+        STORE_ID,
+        PRODUCT_ID,
+        VARIANT_ID,
+        ACTOR_ID,
+        { delta: -2, reason: InventoryMovementReason.adjustment },
+        { ipAddress: null, userAgent: null },
+      ),
+    ).rejects.toMatchObject({
+      response: { code: 'INVALID_INVENTORY_ADJUSTMENT' },
+    });
+
+    expect(queryRawUnsafe).toHaveBeenCalledWith(
+      'SELECT id FROM public.inventory_items WHERE variant_id = $1::uuid FOR UPDATE',
+      VARIANT_ID,
+    );
+    expect(findUnique).toHaveBeenCalledWith({ where: { variantId: VARIANT_ID } });
+    expect(update).not.toHaveBeenCalled();
   });
 });

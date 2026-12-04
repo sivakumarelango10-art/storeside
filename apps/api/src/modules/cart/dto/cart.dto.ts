@@ -1,138 +1,203 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { CartStatus } from '@prisma/client';
-import { IsInt, IsUUID, Max, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsUUID,
+  Max,
+  Min,
+  ValidateNested,
+} from 'class-validator';
 
 export class AddCartItemDto {
   @ApiProperty({ format: 'uuid' })
   @IsUUID()
   variantId!: string;
 
-  @ApiProperty({ type: Number, minimum: 1, maximum: 1000, example: 1 })
+  @ApiProperty({ example: 1, minimum: 1, maximum: 99 })
+  @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(1000)
+  @Max(99)
   quantity!: number;
 }
 
 export class UpdateCartItemDto {
-  @ApiProperty({ type: Number, minimum: 1, maximum: 1000, example: 2 })
+  @ApiProperty({ example: 2, minimum: 0, maximum: 99 })
+  @Type(() => Number)
   @IsInt()
-  @Min(1)
-  @Max(1000)
+  @Min(0)
+  @Max(99)
   quantity!: number;
 }
 
-export class CartItemResponseDto {
+export class MergeCartItemInputDto {
   @ApiProperty({ format: 'uuid' })
-  id!: string;
-
-  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
   variantId!: string;
 
-  @ApiProperty({ format: 'uuid' })
-  productId!: string;
-
-  @ApiProperty({ type: String })
-  productTitle!: string;
-
-  @ApiProperty({ type: String })
-  productSlug!: string;
-
-  @ApiProperty({ type: String })
-  variantTitle!: string;
-
-  @ApiProperty({ type: String })
-  sku!: string;
-
-  @ApiProperty({ type: Number })
+  @ApiProperty({ example: 1, minimum: 1, maximum: 99 })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(99)
   quantity!: number;
 
-  @ApiPropertyOptional({ type: String, nullable: true, example: '499.00' })
-  unitPriceSnapshot!: string | null;
+  @ApiPropertyOptional({
+    description: 'Informational previous unit price shown in guest bag for drift warning only',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  expectedUnitPrice?: number;
+}
 
-  @ApiProperty({ type: String, example: '499.00' })
-  currentUnitPrice!: string;
+export class MergeCartDto {
+  @ApiProperty({ type: [MergeCartItemInputDto] })
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => MergeCartItemInputDto)
+  items!: MergeCartItemInputDto[];
+}
 
-  @ApiProperty({ type: Boolean })
-  priceChanged!: boolean;
+export type CartItemAvailabilityStatus =
+  'in_stock' | 'low_stock' | 'insufficient_stock' | 'out_of_stock' | 'unavailable';
 
-  @ApiProperty({ type: String, example: '998.00' })
-  lineTotal!: string;
+export class CartLineItemDto {
+  @ApiProperty()
+  id!: string;
 
-  @ApiProperty({ type: Boolean })
-  trackInventory!: boolean;
+  @ApiProperty()
+  cartId!: string;
 
-  @ApiPropertyOptional({ type: Number, nullable: true })
-  availableQuantity!: number | null;
+  @ApiProperty()
+  storeId!: string;
 
-  @ApiProperty({ type: Boolean })
+  @ApiProperty()
+  storeName!: string;
+
+  @ApiProperty()
+  storeSlug!: string;
+
+  @ApiProperty()
+  productId!: string;
+
+  @ApiProperty()
+  productTitle!: string;
+
+  @ApiProperty()
+  productSlug!: string;
+
+  @ApiProperty()
+  variantId!: string;
+
+  @ApiProperty()
+  variantTitle!: string;
+
+  @ApiProperty()
+  sku!: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  imageUrl!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  imageAlt!: string | null;
+
+  @ApiProperty()
+  quantity!: number;
+
+  @ApiProperty()
+  unitPrice!: number;
+
+  @ApiPropertyOptional({ nullable: true })
+  compareAtPrice!: number | null;
+
+  @ApiProperty()
+  lineTotal!: number;
+
+  @ApiProperty()
+  currency!: string;
+
+  @ApiProperty()
+  inStock!: boolean;
+
+  @ApiPropertyOptional({ nullable: true })
+  availableStock!: number | null;
+
+  @ApiProperty()
+  maxQuantity!: number;
+
+  @ApiProperty()
   isAvailable!: boolean;
 
-  @ApiPropertyOptional({ type: String, nullable: true })
-  unavailableReason!: string | null;
+  @ApiProperty()
+  availabilityStatus!: CartItemAvailabilityStatus;
+
+  @ApiPropertyOptional({ nullable: true })
+  blockingReason!: string | null;
+}
+
+export class CartStoreGroupDto {
+  @ApiProperty()
+  cartId!: string;
+
+  @ApiProperty()
+  storeId!: string;
+
+  @ApiProperty()
+  storeName!: string;
+
+  @ApiProperty()
+  storeSlug!: string;
+
+  @ApiProperty()
+  currency!: string;
+
+  @ApiProperty()
+  itemCount!: number;
+
+  @ApiProperty()
+  subtotal!: number;
+
+  @ApiProperty({ type: [CartLineItemDto] })
+  items!: CartLineItemDto[];
+}
+
+export class CartWarningDto {
+  @ApiPropertyOptional()
+  variantId?: string;
+
+  @ApiProperty()
+  code!: string;
+
+  @ApiProperty()
+  message!: string;
 }
 
 export class CartResponseDto {
-  @ApiProperty({ format: 'uuid' })
-  id!: string;
+  @ApiProperty({ type: [CartStoreGroupDto] })
+  stores!: CartStoreGroupDto[];
 
-  @ApiProperty({ format: 'uuid' })
-  storeId!: string;
+  @ApiProperty({ type: [CartLineItemDto] })
+  items!: CartLineItemDto[];
 
-  @ApiPropertyOptional({ format: 'uuid', nullable: true })
-  customerId!: string | null;
-
-  @ApiPropertyOptional({
-    type: String,
-    nullable: true,
-    description: 'Server-issued guest cart session token sent in subsequent X-Cart-Session headers',
-  })
-  sessionToken!: string | null;
-
-  @ApiProperty({ type: String, example: 'INR' })
-  currency!: string;
-
-  @ApiProperty({ enum: CartStatus })
-  status!: CartStatus;
-
-  @ApiProperty({ type: () => [CartItemResponseDto] })
-  items!: CartItemResponseDto[];
-
-  @ApiProperty({ type: Number })
-  itemCount!: number;
-
-  @ApiProperty({ type: Number })
+  @ApiProperty()
   totalQuantity!: number;
 
-  @ApiProperty({ type: String, example: '998.00' })
-  subtotal!: string;
+  @ApiProperty()
+  subtotal!: number;
 
-  @ApiProperty({ type: Boolean })
-  hasPriceChanges!: boolean;
+  @ApiProperty()
+  currency!: string;
 
-  @ApiProperty({ type: Boolean })
-  hasUnavailableItems!: boolean;
+  @ApiProperty()
+  hasBlockingIssues!: boolean;
 
-  @ApiProperty({ type: Boolean })
-  canCheckout!: boolean;
-
-  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
-  expiresAt!: string | null;
-
-  @ApiProperty({ type: String, format: 'date-time' })
-  createdAt!: string;
-
-  @ApiProperty({ type: String, format: 'date-time' })
-  updatedAt!: string;
-}
-
-export class CartMergeResponseDto {
-  @ApiProperty({ type: () => CartResponseDto })
-  cart!: CartResponseDto;
-
-  @ApiProperty({ type: Number })
-  mergedItemCount!: number;
-
-  @ApiProperty({ type: Number })
-  skippedInactiveCount!: number;
+  @ApiProperty({ type: [CartWarningDto] })
+  warnings!: CartWarningDto[];
 }

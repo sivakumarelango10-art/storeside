@@ -1,4 +1,4 @@
-name: API Quality Gates & PostgreSQL 17 Integration
+name: StoreSide CI — API, Frontend & PostgreSQL 17 Integration
 
 on:
   push:
@@ -14,7 +14,7 @@ on:
 
 jobs:
   api-quality-and-tests:
-    name: Format, Typecheck, Lint, Unit & E2E Tests, Build
+    name: API Format, Typecheck, Lint, Unit & E2E Tests, Build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -24,10 +24,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install API dependencies
         run: npm install
@@ -63,6 +63,35 @@ jobs:
           NODE_ENV: test
         run: npm run openapi:export
 
+  web-quality:
+    name: Frontend Typecheck, Lint & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pinned pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install frontend dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile --filter web
+
+      - name: Frontend typecheck
+        run: pnpm --filter web run typecheck
+
+      - name: Frontend lint
+        run: pnpm --filter web run lint
+
+      - name: Frontend production build
+        run: pnpm --filter web run build
+
   postgres-integration:
     name: Ephemeral PostgreSQL 17 Integration Tests
     runs-on: ubuntu-latest
@@ -86,10 +115,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install API dependencies & generate Prisma Client
         working-directory: apps/api
@@ -97,7 +126,7 @@ jobs:
           npm install
           npm run prisma:generate
 
-      - name: Apply Supabase test stubs and migrations 0001–0012 to ephemeral Postgres 17
+      - name: Apply Supabase test stubs and migrations 0001–0014 to ephemeral Postgres 17
         env:
           PGPASSWORD: storeside_test_password
         run: |

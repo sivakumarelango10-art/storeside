@@ -1,0 +1,33 @@
+﻿# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+.next/
+dist/
+build/
+coverage/
+.turbo/
+out/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Deployment
+.vercel/
+
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# Operating system
+.DS_Store
+Thumbs.db

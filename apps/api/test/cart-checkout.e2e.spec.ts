@@ -179,6 +179,7 @@ function createCartCheckoutPrisma() {
     storeId: string;
     cartId: string;
     customerId: string | null;
+    userId?: string | null;
     couponId: string | null;
     shippingAddressId: string | null;
     subtotal: Prisma.Decimal;
@@ -192,6 +193,7 @@ function createCartCheckoutPrisma() {
     requestFingerprint: string | null;
     customerEmail: string | null;
     shippingAddress: Prisma.JsonValue | null;
+    shippingAddressSnapshot?: Prisma.JsonValue | null;
     billingAddress: Prisma.JsonValue | null;
     notes: string | null;
     expiresAt: Date;

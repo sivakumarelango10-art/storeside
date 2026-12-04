@@ -20,7 +20,8 @@
     "test:pg": "vitest run --config vitest.pg.config.ts",
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
-    "openapi:export": "nest build && node dist/openapi.export.js"
+    "openapi:export": "nest build && node dist/openapi.export.js",
+    "admin:bootstrap": "tsx src/scripts/bootstrap-first-admin.ts"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",
@@ -53,6 +54,7 @@
     "eslint": "^8.57.1",
     "eslint-config-prettier": "^9.1.0",
     "eslint-plugin-prettier": "^5.2.1",
+    "jose": "^6.2.19",
     "prettier": "^3.4.2",
     "prisma": "^6.4.1",
     "supertest": "^7.0.0",

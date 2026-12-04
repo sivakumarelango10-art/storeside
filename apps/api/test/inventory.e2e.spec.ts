@@ -27,7 +27,6 @@ import { PrismaModule } from '../src/database/prisma.module';
 import { PrismaService } from '../src/database/prisma.service';
 import { AuditModule } from '../src/modules/audit/audit.module';
 import { InventoryModule } from '../src/modules/inventory/inventory.module';
-import { ProductsModule } from '../src/modules/products/products.module';
 import { SupabaseModule } from '../src/modules/supabase/supabase.module';
 import { SupabaseService } from '../src/modules/supabase/supabase.service';
 
@@ -1088,7 +1087,6 @@ describe('Module 5: Inventory Management & Stock Reservations E2E', () => {
         PrismaModule,
         AuditModule,
         SupabaseModule,
-        ProductsModule,
         InventoryModule,
       ],
       providers: [
@@ -1118,16 +1116,7 @@ describe('Module 5: Inventory Management & Stock Reservations E2E', () => {
     await app?.close();
   });
 
-  it('initializes variant inventory explicitly, blocks duplicates, does not auto-create on variant POST, and isolates stores', async () => {
-    // Module 4 variant creation must NOT auto-create inventory records
-    const newVarRes = await request(app.getHttpServer())
-      .post(`/api/v1/stores/${STORE_A_ID}/products/${PRODUCT_A_ID}/variants`)
-      .set('Authorization', `Bearer token-${OWNER_ID}`)
-      .send({ title: 'Forest Green', sku: 'MUG-GRN-03', price: '549.00' })
-      .expect(201);
-    const createdVariantId = newVarRes.body.data.id as string;
-    expect(prismaMock.db.inventoryItems.size).toBe(0);
-
+  it('initializes variant inventory explicitly, blocks duplicates, skips zero-delta movement logs, and isolates stores', async () => {
     // Explicitly initialize with opening stock
     const initRes = await request(app.getHttpServer())
       .put(`/api/v1/stores/${STORE_A_ID}/variants/${VARIANT_A1_ID}/inventory`)
@@ -1153,7 +1142,7 @@ describe('Module 5: Inventory Management & Stock Reservations E2E', () => {
 
     // Zero-stock initialization records no zero-delta movement
     const zeroInitRes = await request(app.getHttpServer())
-      .put(`/api/v1/stores/${STORE_A_ID}/variants/${createdVariantId}/inventory`)
+      .put(`/api/v1/stores/${STORE_A_ID}/variants/${VARIANT_A2_ID}/inventory`)
       .set('Authorization', `Bearer token-${OWNER_ID}`)
       .send({ onHand: 0, trackInventory: true, lowStockThreshold: 3 })
       .expect(200);

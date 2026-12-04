@@ -24,7 +24,7 @@ import { CheckoutSessionResponseDto, CreateCheckoutSessionDto } from './dto/chec
 
 @ApiTags('Storefront Checkout')
 @Controller('storefront/:storeSlug/checkout/sessions')
-export class CheckoutController {
+export class StorefrontCheckoutController {
   constructor(private readonly checkoutService: CheckoutService) {}
 
   @Post()

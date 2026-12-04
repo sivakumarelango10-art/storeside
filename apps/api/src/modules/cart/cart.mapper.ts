@@ -1,6 +1,9 @@
 import { CartStatus, Prisma, ProductStatus } from '@prisma/client';
 import { formatRequiredMoney } from '../catalog/catalog.utils';
-import { CartItemResponseDto, CartResponseDto } from './dto/cart.dto';
+import {
+  StorefrontCartItemResponseDto,
+  StorefrontCartResponseDto,
+} from './dto/storefront-cart.dto';
 
 export const CART_ITEM_WITH_VARIANT_INCLUDE = {
   items: {
@@ -50,7 +53,7 @@ export interface EvaluatedCartPriceChange {
 }
 
 export interface EvaluatedCartState {
-  dto: CartResponseDto;
+  dto: StorefrontCartResponseDto;
   subtotalDecimal: Prisma.Decimal;
   priceChanges: EvaluatedCartPriceChange[];
 }
@@ -83,7 +86,7 @@ export function evaluateCartState(
   let hasUnavailableItems = false;
   const priceChanges: EvaluatedCartPriceChange[] = [];
 
-  const items: CartItemResponseDto[] = cart.items.map((item) => {
+  const items: StorefrontCartItemResponseDto[] = cart.items.map((item) => {
     const variant = item.variant;
     const product = variant.product;
     const productDeleted = product.deletedAt !== null;

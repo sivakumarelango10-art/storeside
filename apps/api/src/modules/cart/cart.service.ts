@@ -1,231 +1,163 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
-import { CartStatus, CheckoutSessionStatus, Prisma, ProductStatus } from '@prisma/client';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { CartStatus, ProductStatus, StoreStatus } from '@prisma/client';
 import { ERROR_CODES } from '../../common/constants/error-codes';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
-import { RequestAuditMeta } from '../../common/utils/request-context';
 import { PrismaService } from '../../database/prisma.service';
-import { AuditService } from '../audit/audit.service';
-import { formatRequiredMoney } from '../catalog/catalog.utils';
-import { ReservationsService } from '../inventory/reservations.service';
-import {
-  CART_ITEM_WITH_VARIANT_INCLUDE,
-  CartWithItemsRecord,
-  computeLiveAvailableStock,
-  evaluateCartState,
-  isProductTrackingRequired,
-} from './cart.mapper';
+import { computeVariantStock } from '../catalog/catalog.mapper';
+import { SupabaseService } from '../supabase/supabase.service';
 import {
   AddCartItemDto,
-  CartMergeResponseDto,
+  CartItemAvailabilityStatus,
+  CartLineItemDto,
   CartResponseDto,
+  CartStoreGroupDto,
+  CartWarningDto,
+  MergeCartDto,
   UpdateCartItemDto,
 } from './dto/cart.dto';
-import {
-  CartActorContext,
-  DEFAULT_CART_TTL_MS,
-  PrismaClientOrTx,
-  StorefrontCustomerHelper,
-} from './storefront-customer.helper';
+import { StorefrontCustomerHelper } from './storefront-customer.helper';
 
-const MAX_CART_LINE_QUANTITY = 1000;
+export function roundMoney(amount: number): number {
+  return Math.round((amount + Number.EPSILON) * 100) / 100;
+}
 
+const CART_INCLUDE = {
+  store: {
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      status: true,
+      defaultCurrency: true,
+    },
+  },
+  items: {
+    orderBy: { createdAt: 'asc' as const },
+    include: {
+      variant: {
+        include: {
+          inventoryItem: true,
+          product: {
+            include: {
+              media: {
+                orderBy: [
+                  { isPrimary: 'desc' as const },
+                  { sortOrder: 'asc' as const },
+                  { createdAt: 'asc' as const },
+                ],
+                take: 1,
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+/**
+ * Persistent customer multi-store shopping cart service.
+ * Always computes authoritative pricing, product/store status, and live inventory server-side.
+ */
 @Injectable()
 export class CartService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditService: AuditService,
+    private readonly supabase: SupabaseService,
     private readonly customerHelper: StorefrontCustomerHelper,
-    private readonly reservationsService: ReservationsService,
   ) {}
 
-  async getOrCreateCart(
-    storeSlug: string,
-    user: AuthenticatedUser | undefined,
-    rawSessionHeader: string | undefined,
-    auditMeta: RequestAuditMeta,
+  async getCart(
+    user: AuthenticatedUser,
+    warnings: CartWarningDto[] = [],
   ): Promise<CartResponseDto> {
-    const store = await this.customerHelper.resolveActiveStoreBySlug(storeSlug);
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + DEFAULT_CART_TTL_MS);
-
-    if (user) {
-      const result = await this.prisma.$transaction(async (tx) => {
-        const customer = await this.customerHelper.ensureAuthenticatedCustomer(store.id, user, tx);
-        await this.customerHelper.lockCustomerCartScope(tx, store.id, customer.id);
-        const existing = await this.findLatestActiveCart(
-          tx,
-          store.id,
-          { customerId: customer.id },
-          now,
-        );
-        if (existing) {
-          return existing;
-        }
-
-        const created = await tx.cart.create({
-          data: {
-            storeId: store.id,
-            customerId: customer.id,
-            currency: store.defaultCurrency,
-            status: CartStatus.active,
-            expiresAt,
-          },
-          include: CART_ITEM_WITH_VARIANT_INCLUDE,
-        });
-
-        await this.auditService.record(
-          {
-            storeId: store.id,
-            actorId: user.id,
-            action: 'cart.created',
-            resourceType: 'cart',
-            resourceId: created.id,
-            afterData: {
-              customerId: customer.id,
-              currency: created.currency,
-              mode: 'customer',
-            },
-            ipAddress: auditMeta.ipAddress,
-            userAgent: auditMeta.userAgent,
-          },
-          tx,
-        );
-
-        return created;
-      });
-
-      return evaluateCartState(result).dto;
-    }
-
-    const incomingToken = this.customerHelper.extractGuestSessionToken(rawSessionHeader);
-    const guestResult = await this.prisma.$transaction(async (tx) => {
-      if (incomingToken) {
-        const existingGuest = await this.findLatestActiveCart(
-          tx,
-          store.id,
-          { sessionToken: incomingToken },
-          now,
-        );
-        if (existingGuest) {
-          return existingGuest;
-        }
-      }
-
-      const sessionToken = this.customerHelper.generateGuestSessionToken();
-      const created = await tx.cart.create({
-        data: {
-          storeId: store.id,
-          sessionToken,
-          currency: store.defaultCurrency,
-          status: CartStatus.active,
-          expiresAt,
+    const carts = await this.prisma.cart.findMany({
+      where: {
+        status: CartStatus.active,
+        customer: {
+          userId: user.id,
         },
-        include: CART_ITEM_WITH_VARIANT_INCLUDE,
-      });
-
-      await this.auditService.record(
-        {
-          storeId: store.id,
-          actorId: null,
-          action: 'cart.created',
-          resourceType: 'cart',
-          resourceId: created.id,
-          afterData: {
-            currency: created.currency,
-            mode: 'guest',
-          },
-          ipAddress: auditMeta.ipAddress,
-          userAgent: auditMeta.userAgent,
-        },
-        tx,
-      );
-
-      return created;
+      },
+      include: CART_INCLUDE,
+      orderBy: { createdAt: 'asc' },
     });
 
-    return evaluateCartState(guestResult, { exposeSessionToken: true }).dto;
+    return this.buildCartResponse(carts, warnings);
   }
 
-  async getCurrentCart(
-    storeSlug: string,
-    user: AuthenticatedUser | undefined,
-    rawSessionHeader: string | undefined,
-  ): Promise<CartResponseDto> {
-    const store = await this.customerHelper.resolveActiveStoreBySlug(storeSlug);
-    const actor = await this.customerHelper.resolveActorContext(store.id, user, rawSessionHeader);
-    const cart = await this.findRequiredActiveCart(this.prisma, store.id, actor, new Date());
-    return evaluateCartState(cart).dto;
-  }
+  async addItem(user: AuthenticatedUser, dto: AddCartItemDto): Promise<CartResponseDto> {
+    await this.prisma.$transaction(async (tx) => {
+      const variant = await tx.productVariant.findUnique({
+        where: { id: dto.variantId },
+        include: {
+          inventoryItem: true,
+          store: {
+            select: {
+              id: true,
+              name: true,
+              status: true,
+              defaultCurrency: true,
+            },
+          },
+          product: {
+            select: {
+              id: true,
+              title: true,
+              status: true,
+              deletedAt: true,
+            },
+          },
+        },
+      });
 
-  async addItem(
-    storeSlug: string,
-    user: AuthenticatedUser | undefined,
-    rawSessionHeader: string | undefined,
-    dto: AddCartItemDto,
-    auditMeta: RequestAuditMeta,
-  ): Promise<CartResponseDto> {
-    const store = await this.customerHelper.resolveActiveStoreBySlug(storeSlug);
-    const now = new Date();
-
-    const updatedCart = await this.prisma.$transaction(async (tx) => {
-      const actor = await this.customerHelper.resolveActorContext(
-        store.id,
-        user,
-        rawSessionHeader,
-        tx,
-      );
-      if (actor.customerId) {
-        await this.customerHelper.lockCustomerCartScope(tx, store.id, actor.customerId);
+      if (!variant || variant.product.deletedAt !== null) {
+        throw new NotFoundException({
+          code: ERROR_CODES.NOT_FOUND,
+          message: 'Product variant not found',
+        });
       }
 
-      let cart = await this.findLatestActiveCart(
+      if (
+        !variant.isActive ||
+        variant.product.status !== ProductStatus.active ||
+        variant.store.status !== StoreStatus.active
+      ) {
+        throw new ConflictException({
+          code: ERROR_CODES.CART_ITEM_UNAVAILABLE,
+          message: 'This product variant is currently unavailable for purchase',
+        });
+      }
+
+      const { availableStock, inStock } = computeVariantStock(variant.inventoryItem);
+      if (!inStock) {
+        throw new ConflictException({
+          code: ERROR_CODES.INSUFFICIENT_STOCK,
+          message: `${variant.product.title} (${variant.title}) is out of stock`,
+        });
+      }
+
+      const customer = await this.customerHelper.ensureAuthenticatedCustomer(
+        variant.storeId,
+        user,
         tx,
-        store.id,
-        actor.customerId ? { customerId: actor.customerId } : { sessionToken: actor.sessionToken! },
-        now,
       );
+
+      let cart = await tx.cart.findFirst({
+        where: {
+          storeId: variant.storeId,
+          customerId: customer.id,
+          status: CartStatus.active,
+        },
+      });
 
       if (!cart) {
-        if (!actor.customerId) {
-          throw new NotFoundException({
-            code: ERROR_CODES.NOT_FOUND,
-            message: 'Active guest cart not found',
-          });
-        }
         cart = await tx.cart.create({
           data: {
-            storeId: store.id,
-            customerId: actor.customerId,
-            currency: store.defaultCurrency,
+            storeId: variant.storeId,
+            customerId: customer.id,
+            currency: variant.store.defaultCurrency,
             status: CartStatus.active,
-            expiresAt: new Date(now.getTime() + DEFAULT_CART_TTL_MS),
           },
-          include: CART_ITEM_WITH_VARIANT_INCLUDE,
-        });
-      }
-
-      await this.customerHelper.lockCartsForUpdate(tx, store.id, [cart.id]);
-      await this.assertNoActiveOpenCheckout(tx, store.id, cart.id, auditMeta, now);
-
-      if (cart.currency !== store.defaultCurrency) {
-        throw new ConflictException({
-          code: ERROR_CODES.CONFLICT,
-          message: `Cart currency ${cart.currency} does not match store currency ${store.defaultCurrency}`,
-        });
-      }
-
-      const variant = await this.loadPurchasableVariant(tx, store.id, dto.variantId);
-      if (variant.product.currency && variant.product.currency !== store.defaultCurrency) {
-        throw new ConflictException({
-          code: ERROR_CODES.CONFLICT,
-          message: `Product currency ${variant.product.currency} does not match store currency ${store.defaultCurrency}`,
         });
       }
 
@@ -238,682 +170,492 @@ export class CartService {
         },
       });
 
-      const nextQuantity = (existingItem?.quantity ?? 0) + dto.quantity;
-      if (nextQuantity > MAX_CART_LINE_QUANTITY) {
-        throw new BadRequestException({
-          code: ERROR_CODES.VALIDATION_ERROR,
-          message: 'Request validation failed',
-          details: [
-            {
-              field: 'quantity',
-              issue: `Total quantity for a cart line cannot exceed ${MAX_CART_LINE_QUANTITY}`,
-            },
-          ],
+      const nextQuantity = Math.min(99, (existingItem?.quantity ?? 0) + dto.quantity);
+      if (availableStock !== null && nextQuantity > availableStock) {
+        throw new ConflictException({
+          code: ERROR_CODES.INSUFFICIENT_STOCK,
+          message: `Only ${availableStock} unit(s) available for ${variant.product.title} (${variant.title})`,
         });
       }
 
-      this.assertVariantStockSatisfied(variant, nextQuantity);
-
-      let savedItemId: string;
       if (existingItem) {
-        const updated = await tx.cartItem.update({
+        await tx.cartItem.update({
           where: { id: existingItem.id },
-          data: {
-            quantity: nextQuantity,
-            unitPriceSnapshot: variant.price,
-          },
+          data: { quantity: nextQuantity },
         });
-        savedItemId = updated.id;
       } else {
-        const created = await tx.cartItem.create({
+        await tx.cartItem.create({
           data: {
-            storeId: store.id,
+            storeId: variant.storeId,
             cartId: cart.id,
             variantId: variant.id,
             quantity: nextQuantity,
-            unitPriceSnapshot: variant.price,
           },
         });
-        savedItemId = created.id;
       }
-
-      await this.auditService.record(
-        {
-          storeId: store.id,
-          actorId: actor.userId,
-          action: 'cart.item_added',
-          resourceType: 'cart',
-          resourceId: cart.id,
-          beforeData: existingItem
-            ? { quantity: existingItem.quantity, itemId: existingItem.id }
-            : null,
-          afterData: {
-            itemId: savedItemId,
-            variantId: variant.id,
-            quantity: nextQuantity,
-            unitPriceSnapshot: formatRequiredMoney(variant.price),
-          },
-          ipAddress: auditMeta.ipAddress,
-          userAgent: auditMeta.userAgent,
-        },
-        tx,
-      );
-
-      return tx.cart.findUniqueOrThrow({
-        where: { id: cart.id },
-        include: CART_ITEM_WITH_VARIANT_INCLUDE,
-      });
     });
 
-    return evaluateCartState(updatedCart).dto;
+    return this.getCart(user);
   }
 
   async updateItemQuantity(
-    storeSlug: string,
-    user: AuthenticatedUser | undefined,
-    rawSessionHeader: string | undefined,
+    user: AuthenticatedUser,
     itemId: string,
     dto: UpdateCartItemDto,
-    auditMeta: RequestAuditMeta,
   ): Promise<CartResponseDto> {
-    const store = await this.customerHelper.resolveActiveStoreBySlug(storeSlug);
-    const now = new Date();
-
-    const updatedCart = await this.prisma.$transaction(async (tx) => {
-      const actor = await this.customerHelper.resolveActorContext(
-        store.id,
-        user,
-        rawSessionHeader,
-        tx,
-      );
-      const cart = await this.findRequiredActiveCart(tx, store.id, actor, now);
-      await this.customerHelper.lockCartsForUpdate(tx, store.id, [cart.id]);
-      await this.assertNoActiveOpenCheckout(tx, store.id, cart.id, auditMeta, now);
-
-      const item = await tx.cartItem.findFirst({
-        where: {
-          id: itemId,
-          cartId: cart.id,
-          storeId: store.id,
+    await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.cartItem.findUnique({
+        where: { id: itemId },
+        include: {
+          cart: {
+            include: {
+              customer: {
+                select: { userId: true },
+              },
+              store: {
+                select: { status: true },
+              },
+            },
+          },
+          variant: {
+            include: {
+              inventoryItem: true,
+              product: {
+                select: { title: true, status: true, deletedAt: true },
+              },
+            },
+          },
         },
       });
 
-      if (!item) {
+      if (
+        !existing ||
+        existing.cart.status !== CartStatus.active ||
+        existing.cart.customer?.userId !== user.id
+      ) {
         throw new NotFoundException({
           code: ERROR_CODES.NOT_FOUND,
           message: 'Cart item not found',
         });
       }
 
-      const variant = await this.loadPurchasableVariant(tx, store.id, item.variantId);
-      this.assertVariantStockSatisfied(variant, dto.quantity);
+      if (dto.quantity === 0) {
+        await tx.cartItem.delete({ where: { id: itemId } });
+        return;
+      }
+
+      if (
+        !existing.variant.isActive ||
+        existing.variant.product.deletedAt !== null ||
+        existing.variant.product.status !== ProductStatus.active ||
+        existing.cart.store.status !== StoreStatus.active
+      ) {
+        throw new ConflictException({
+          code: ERROR_CODES.CART_ITEM_UNAVAILABLE,
+          message: 'This product variant is no longer available. Please remove it from your cart.',
+        });
+      }
+
+      const { availableStock, inStock } = computeVariantStock(existing.variant.inventoryItem);
+      if (!inStock || (availableStock !== null && dto.quantity > availableStock)) {
+        const availableText = availableStock ?? 0;
+        throw new ConflictException({
+          code: ERROR_CODES.INSUFFICIENT_STOCK,
+          message: `Only ${availableText} unit(s) currently available for ${existing.variant.product.title}`,
+        });
+      }
 
       await tx.cartItem.update({
-        where: { id: item.id },
-        data: {
-          quantity: dto.quantity,
-          unitPriceSnapshot: variant.price,
-        },
-      });
-
-      await this.auditService.record(
-        {
-          storeId: store.id,
-          actorId: actor.userId,
-          action: 'cart.item_updated',
-          resourceType: 'cart',
-          resourceId: cart.id,
-          beforeData: { itemId: item.id, variantId: item.variantId, quantity: item.quantity },
-          afterData: {
-            itemId: item.id,
-            variantId: item.variantId,
-            quantity: dto.quantity,
-            unitPriceSnapshot: formatRequiredMoney(variant.price),
-          },
-          ipAddress: auditMeta.ipAddress,
-          userAgent: auditMeta.userAgent,
-        },
-        tx,
-      );
-
-      return tx.cart.findUniqueOrThrow({
-        where: { id: cart.id },
-        include: CART_ITEM_WITH_VARIANT_INCLUDE,
+        where: { id: itemId },
+        data: { quantity: dto.quantity },
       });
     });
 
-    return evaluateCartState(updatedCart).dto;
+    return this.getCart(user);
   }
 
-  async removeItem(
-    storeSlug: string,
-    user: AuthenticatedUser | undefined,
-    rawSessionHeader: string | undefined,
-    itemId: string,
-    auditMeta: RequestAuditMeta,
-  ): Promise<CartResponseDto> {
-    const store = await this.customerHelper.resolveActiveStoreBySlug(storeSlug);
-    const now = new Date();
-
-    const updatedCart = await this.prisma.$transaction(async (tx) => {
-      const actor = await this.customerHelper.resolveActorContext(
-        store.id,
-        user,
-        rawSessionHeader,
-        tx,
-      );
-      const cart = await this.findRequiredActiveCart(tx, store.id, actor, now);
-      await this.customerHelper.lockCartsForUpdate(tx, store.id, [cart.id]);
-      await this.assertNoActiveOpenCheckout(tx, store.id, cart.id, auditMeta, now);
-
-      const item = await tx.cartItem.findFirst({
-        where: {
-          id: itemId,
-          cartId: cart.id,
-          storeId: store.id,
-        },
-      });
-
-      if (!item) {
-        throw new NotFoundException({
-          code: ERROR_CODES.NOT_FOUND,
-          message: 'Cart item not found',
-        });
-      }
-
-      await tx.cartItem.delete({
-        where: { id: item.id },
-      });
-
-      await this.auditService.record(
-        {
-          storeId: store.id,
-          actorId: actor.userId,
-          action: 'cart.item_removed',
-          resourceType: 'cart',
-          resourceId: cart.id,
-          beforeData: {
-            itemId: item.id,
-            variantId: item.variantId,
-            quantity: item.quantity,
-          },
-          ipAddress: auditMeta.ipAddress,
-          userAgent: auditMeta.userAgent,
-        },
-        tx,
-      );
-
-      return tx.cart.findUniqueOrThrow({
-        where: { id: cart.id },
-        include: CART_ITEM_WITH_VARIANT_INCLUDE,
-      });
-    });
-
-    return evaluateCartState(updatedCart).dto;
-  }
-
-  async clearCart(
-    storeSlug: string,
-    user: AuthenticatedUser | undefined,
-    rawSessionHeader: string | undefined,
-    auditMeta: RequestAuditMeta,
-  ): Promise<CartResponseDto> {
-    const store = await this.customerHelper.resolveActiveStoreBySlug(storeSlug);
-    const now = new Date();
-
-    const updatedCart = await this.prisma.$transaction(async (tx) => {
-      const actor = await this.customerHelper.resolveActorContext(
-        store.id,
-        user,
-        rawSessionHeader,
-        tx,
-      );
-      const cart = await this.findRequiredActiveCart(tx, store.id, actor, now);
-      await this.customerHelper.lockCartsForUpdate(tx, store.id, [cart.id]);
-      await this.assertNoActiveOpenCheckout(tx, store.id, cart.id, auditMeta, now);
-
-      const deleted = await tx.cartItem.deleteMany({
-        where: {
-          cartId: cart.id,
-          storeId: store.id,
-        },
-      });
-
-      await this.auditService.record(
-        {
-          storeId: store.id,
-          actorId: actor.userId,
-          action: 'cart.cleared',
-          resourceType: 'cart',
-          resourceId: cart.id,
-          beforeData: { removedCount: deleted.count },
-          afterData: { removedCount: deleted.count },
-          ipAddress: auditMeta.ipAddress,
-          userAgent: auditMeta.userAgent,
-        },
-        tx,
-      );
-
-      return tx.cart.findUniqueOrThrow({
-        where: { id: cart.id },
-        include: CART_ITEM_WITH_VARIANT_INCLUDE,
-      });
-    });
-
-    return evaluateCartState(updatedCart).dto;
-  }
-
-  async mergeGuestCart(
-    storeSlug: string,
-    user: AuthenticatedUser | undefined,
-    rawSessionHeader: string | undefined,
-    auditMeta: RequestAuditMeta,
-  ): Promise<CartMergeResponseDto> {
-    if (!user) {
-      throw new UnauthorizedException({
-        code: ERROR_CODES.UNAUTHORIZED,
-        message: 'Authentication is required to merge a guest cart',
-      });
-    }
-
-    const sessionToken = this.customerHelper.extractGuestSessionToken(rawSessionHeader);
-    if (!sessionToken) {
-      throw new BadRequestException({
-        code: ERROR_CODES.VALIDATION_ERROR,
-        message: 'Request validation failed',
-        details: [
-          {
-            field: 'x-cart-session',
-            issue: 'X-Cart-Session header is required when merging a guest cart',
-          },
-        ],
-      });
-    }
-
-    const store = await this.customerHelper.resolveActiveStoreBySlug(storeSlug);
-    const now = new Date();
-
-    const mergeResult = await this.prisma.$transaction(async (tx) => {
-      const customer = await this.customerHelper.ensureAuthenticatedCustomer(store.id, user, tx);
-      await this.customerHelper.lockCustomerCartScope(tx, store.id, customer.id);
-      const guestCart = await tx.cart.findFirst({
-        where: {
-          storeId: store.id,
-          sessionToken,
+  async removeItem(user: AuthenticatedUser, itemId: string): Promise<CartResponseDto> {
+    const deleted = await this.prisma.cartItem.deleteMany({
+      where: {
+        id: itemId,
+        cart: {
           status: CartStatus.active,
+          customer: {
+            userId: user.id,
+          },
         },
-        include: CART_ITEM_WITH_VARIANT_INCLUDE,
+      },
+    });
+
+    if (deleted.count === 0) {
+      throw new NotFoundException({
+        code: ERROR_CODES.NOT_FOUND,
+        message: 'Cart item not found',
+      });
+    }
+
+    return this.getCart(user);
+  }
+
+  async clearCart(user: AuthenticatedUser, storeId?: string): Promise<CartResponseDto> {
+    const carts = await this.prisma.cart.findMany({
+      where: {
+        status: CartStatus.active,
+        ...(storeId ? { storeId } : {}),
+        customer: {
+          userId: user.id,
+        },
+      },
+      select: { id: true },
+    });
+
+    if (carts.length > 0) {
+      await this.prisma.cartItem.deleteMany({
+        where: {
+          cartId: { in: carts.map((c) => c.id) },
+        },
+      });
+    }
+
+    return this.getCart(user);
+  }
+
+  async mergeGuestCart(user: AuthenticatedUser, dto: MergeCartDto): Promise<CartResponseDto> {
+    const warnings: CartWarningDto[] = [];
+    if (dto.items.length === 0) {
+      return this.getCart(user);
+    }
+
+    // Deduplicate incoming variant quantities safely
+    const combinedByVariant = new Map<
+      string,
+      { variantId: string; quantity: number; expectedUnitPrice?: number }
+    >();
+    for (const entry of dto.items) {
+      const existing = combinedByVariant.get(entry.variantId);
+      if (existing) {
+        existing.quantity = Math.min(99, existing.quantity + entry.quantity);
+      } else {
+        combinedByVariant.set(entry.variantId, {
+          variantId: entry.variantId,
+          quantity: entry.quantity,
+          expectedUnitPrice: entry.expectedUnitPrice,
+        });
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const variants = await tx.productVariant.findMany({
+        where: {
+          id: { in: Array.from(combinedByVariant.keys()) },
+        },
+        include: {
+          inventoryItem: true,
+          store: {
+            select: {
+              id: true,
+              name: true,
+              status: true,
+              defaultCurrency: true,
+            },
+          },
+          product: {
+            select: {
+              id: true,
+              title: true,
+              status: true,
+              deletedAt: true,
+            },
+          },
+        },
       });
 
-      if (!guestCart || (guestCart.expiresAt && guestCart.expiresAt <= now)) {
-        throw new NotFoundException({
-          code: ERROR_CODES.NOT_FOUND,
-          message: 'Active guest cart not found',
-        });
-      }
+      const variantById = new Map(variants.map((v) => [v.id, v]));
 
-      if (guestCart.customerId && guestCart.customerId !== customer.id) {
-        throw new ForbiddenException({
-          code: ERROR_CODES.FORBIDDEN,
-          message: 'Guest cart belongs to another customer',
-        });
-      }
-
-      const targetCart = await this.findLatestActiveCart(
-        tx,
-        store.id,
-        { customerId: customer.id },
-        now,
-      );
-
-      await this.customerHelper.lockCartsForUpdate(
-        tx,
-        store.id,
-        targetCart ? [guestCart.id, targetCart.id] : [guestCart.id],
-      );
-
-      await this.assertNoActiveOpenCheckout(tx, store.id, guestCart.id, auditMeta, now);
-
-      // Claim guest cart directly if customer has no existing active cart yet.
-      if (!targetCart) {
-        const claimed = await tx.cart.update({
-          where: { id: guestCart.id },
-          data: {
-            customerId: customer.id,
-            sessionToken: null,
-            expiresAt: new Date(now.getTime() + DEFAULT_CART_TTL_MS),
-          },
-          include: CART_ITEM_WITH_VARIANT_INCLUDE,
-        });
-
-        await this.auditService.record(
-          {
-            storeId: store.id,
-            actorId: user.id,
-            action: 'cart.merged',
-            resourceType: 'cart',
-            resourceId: claimed.id,
-            beforeData: { guestCartId: guestCart.id, claimedDirectly: true },
-            afterData: { targetCartId: claimed.id, mergedItemCount: claimed.items.length },
-            ipAddress: auditMeta.ipAddress,
-            userAgent: auditMeta.userAgent,
-          },
-          tx,
-        );
-
-        return {
-          cart: claimed,
-          mergedItemCount: claimed.items.length,
-          skippedInactiveCount: 0,
-        };
-      }
-
-      if (targetCart.id === guestCart.id) {
-        const cleaned = guestCart.sessionToken
-          ? await tx.cart.update({
-              where: { id: guestCart.id },
-              data: { sessionToken: null },
-              include: CART_ITEM_WITH_VARIANT_INCLUDE,
-            })
-          : targetCart;
-        return {
-          cart: cleaned,
-          mergedItemCount: 0,
-          skippedInactiveCount: 0,
-        };
-      }
-
-      await this.assertNoActiveOpenCheckout(tx, store.id, targetCart.id, auditMeta, now);
-
-      const targetByVariant = new Map(targetCart.items.map((item) => [item.variantId, item]));
-      let mergedItemCount = 0;
-      let skippedInactiveCount = 0;
-
-      for (const guestItem of guestCart.items) {
-        const variant = guestItem.variant;
-        const isPurchasable =
-          variant.isActive &&
-          variant.product.deletedAt === null &&
-          variant.product.status === ProductStatus.active &&
-          (!variant.product.currency || variant.product.currency === store.defaultCurrency) &&
-          (Boolean(variant.inventoryItem) || !isProductTrackingRequired(variant.product.metadata));
-
-        if (!isPurchasable) {
-          skippedInactiveCount += 1;
+      for (const reqItem of combinedByVariant.values()) {
+        const variant = variantById.get(reqItem.variantId);
+        if (
+          !variant ||
+          variant.product.deletedAt !== null ||
+          !variant.isActive ||
+          variant.product.status !== ProductStatus.active ||
+          variant.store.status !== StoreStatus.active
+        ) {
+          warnings.push({
+            variantId: reqItem.variantId,
+            code: ERROR_CODES.CART_ITEM_UNAVAILABLE,
+            message: variant
+              ? `"${variant.product.title}" is no longer available and was skipped.`
+              : 'One item from your guest bag is no longer available and was skipped.',
+          });
           continue;
         }
 
-        const existing = targetByVariant.get(guestItem.variantId);
-        let desiredQty = Math.min(
-          MAX_CART_LINE_QUANTITY,
-          (existing?.quantity ?? 0) + guestItem.quantity,
-        );
-
-        if (variant.inventoryItem?.trackInventory) {
-          const liveAvailable = computeLiveAvailableStock(variant.inventoryItem);
-          if (liveAvailable <= 0) {
-            skippedInactiveCount += 1;
-            continue;
-          }
-          desiredQty = Math.min(desiredQty, Math.max(existing?.quantity ?? 0, liveAvailable));
+        const livePrice = Number(variant.price);
+        if (
+          typeof reqItem.expectedUnitPrice === 'number' &&
+          Math.abs(livePrice - reqItem.expectedUnitPrice) > 0.01
+        ) {
+          warnings.push({
+            variantId: variant.id,
+            code: 'PRICE_UPDATED',
+            message: `Price for "${variant.product.title}" (${variant.title}) updated to ${variant.store.defaultCurrency} ${livePrice.toFixed(2)}.`,
+          });
         }
 
-        if (existing) {
-          await tx.cartItem.update({
-            where: { id: existing.id },
+        const { availableStock, inStock } = computeVariantStock(variant.inventoryItem);
+        if (!inStock || availableStock === 0) {
+          warnings.push({
+            variantId: variant.id,
+            code: ERROR_CODES.INSUFFICIENT_STOCK,
+            message: `"${variant.product.title}" (${variant.title}) is out of stock and could not be merged.`,
+          });
+          continue;
+        }
+
+        const customer = await this.customerHelper.ensureAuthenticatedCustomer(
+          variant.storeId,
+          user,
+          tx,
+        );
+        let cart = await tx.cart.findFirst({
+          where: {
+            storeId: variant.storeId,
+            customerId: customer.id,
+            status: CartStatus.active,
+          },
+        });
+        if (!cart) {
+          cart = await tx.cart.create({
             data: {
-              quantity: desiredQty,
-              unitPriceSnapshot:
-                existing.unitPriceSnapshot ?? guestItem.unitPriceSnapshot ?? variant.price,
+              storeId: variant.storeId,
+              customerId: customer.id,
+              currency: variant.store.defaultCurrency,
+              status: CartStatus.active,
             },
+          });
+        }
+
+        const existingCartItem = await tx.cartItem.findUnique({
+          where: {
+            cartId_variantId: {
+              cartId: cart.id,
+              variantId: variant.id,
+            },
+          },
+        });
+
+        const desired = Math.min(99, (existingCartItem?.quantity ?? 0) + reqItem.quantity);
+        const capped = availableStock === null ? desired : Math.min(desired, availableStock);
+        if (availableStock !== null && desired > availableStock) {
+          warnings.push({
+            variantId: variant.id,
+            code: ERROR_CODES.INSUFFICIENT_STOCK,
+            message: `Quantity for "${variant.product.title}" (${variant.title}) adjusted to ${capped} (max available stock).`,
+          });
+        }
+
+        if (capped <= 0) {
+          continue;
+        }
+
+        if (existingCartItem) {
+          await tx.cartItem.update({
+            where: { id: existingCartItem.id },
+            data: { quantity: capped },
           });
         } else {
           await tx.cartItem.create({
             data: {
-              storeId: store.id,
-              cartId: targetCart.id,
-              variantId: guestItem.variantId,
-              quantity: desiredQty,
-              unitPriceSnapshot: guestItem.unitPriceSnapshot ?? variant.price,
+              storeId: variant.storeId,
+              cartId: cart.id,
+              variantId: variant.id,
+              quantity: capped,
             },
           });
         }
-        mergedItemCount += 1;
+      }
+    });
+
+    return this.getCart(user, warnings);
+  }
+
+  private buildCartResponse(
+    carts: Array<
+      Awaited<ReturnType<PrismaService['cart']['findMany']>>[number] & {
+        store: {
+          id: string;
+          name: string;
+          slug: string;
+          status: StoreStatus;
+          defaultCurrency: string;
+        };
+        items: Array<{
+          id: string;
+          cartId: string;
+          storeId: string;
+          variantId: string;
+          quantity: number;
+          variant: {
+            id: string;
+            title: string;
+            sku: string;
+            price: unknown;
+            compareAtPrice: unknown;
+            isActive: boolean;
+            inventoryItem: {
+              id: string;
+              variantId: string;
+              onHand: number;
+              reserved: number;
+              lowStockThreshold: number;
+              trackInventory: boolean;
+              updatedAt: Date;
+            } | null;
+            product: {
+              id: string;
+              title: string;
+              slug: string;
+              status: ProductStatus;
+              currency: string;
+              deletedAt: Date | null;
+              media: Array<{
+                storagePath: string;
+                altText: string | null;
+              }>;
+            };
+          };
+        }>;
+      }
+    >,
+    warnings: CartWarningDto[],
+  ): CartResponseDto {
+    const stores: CartStoreGroupDto[] = [];
+    const allItems: CartLineItemDto[] = [];
+    let totalQuantity = 0;
+    let totalSubtotal = 0;
+    let hasBlockingIssues = false;
+
+    for (const cart of carts) {
+      if (cart.items.length === 0) continue;
+      const storeItems: CartLineItemDto[] = [];
+      let storeSubtotal = 0;
+      let storeItemCount = 0;
+
+      for (const item of cart.items) {
+        const { variant } = item;
+        const { product } = variant;
+        const { availableStock, inStock } = computeVariantStock(variant.inventoryItem);
+        const unitPrice = Number(variant.price);
+        const compareAtPrice =
+          variant.compareAtPrice !== null && variant.compareAtPrice !== undefined
+            ? Number(variant.compareAtPrice)
+            : null;
+        const storeActive = cart.store.status === StoreStatus.active;
+        const productActive = product.status === ProductStatus.active && product.deletedAt === null;
+        const variantActive = variant.isActive;
+        const isPurchasableEntity = storeActive && productActive && variantActive;
+
+        let availabilityStatus: CartItemAvailabilityStatus = 'in_stock';
+        let blockingReason: string | null = null;
+        let isAvailable = true;
+
+        if (!isPurchasableEntity) {
+          availabilityStatus = 'unavailable';
+          blockingReason = !storeActive
+            ? `${cart.store.name} is currently unavailable`
+            : `${product.title} (${variant.title}) is no longer active`;
+          isAvailable = false;
+          hasBlockingIssues = true;
+        } else if (!inStock || availableStock === 0) {
+          availabilityStatus = 'out_of_stock';
+          blockingReason = `${product.title} (${variant.title}) is out of stock`;
+          isAvailable = false;
+          hasBlockingIssues = true;
+        } else if (availableStock !== null && item.quantity > availableStock) {
+          availabilityStatus = 'insufficient_stock';
+          blockingReason = `Only ${availableStock} unit(s) remaining in stock`;
+          isAvailable = true;
+          hasBlockingIssues = true;
+        } else if (
+          variant.inventoryItem?.trackInventory &&
+          availableStock !== null &&
+          availableStock <= variant.inventoryItem.lowStockThreshold
+        ) {
+          availabilityStatus = 'low_stock';
+        }
+
+        const maxQuantity =
+          !isPurchasableEntity || !inStock
+            ? 0
+            : availableStock === null
+              ? 99
+              : Math.min(99, availableStock);
+        const lineTotal = roundMoney(unitPrice * item.quantity);
+
+        if (isPurchasableEntity) {
+          storeSubtotal = roundMoney(storeSubtotal + lineTotal);
+          totalSubtotal = roundMoney(totalSubtotal + lineTotal);
+        }
+        storeItemCount += item.quantity;
+        totalQuantity += item.quantity;
+
+        const media = product.media[0];
+        const imageUrl = media ? this.supabase.getPublicProductMediaUrl(media.storagePath) : null;
+
+        const mapped: CartLineItemDto = {
+          id: item.id,
+          cartId: item.cartId,
+          storeId: cart.store.id,
+          storeName: cart.store.name,
+          storeSlug: cart.store.slug,
+          productId: product.id,
+          productTitle: product.title,
+          productSlug: product.slug,
+          variantId: variant.id,
+          variantTitle: variant.title,
+          sku: variant.sku,
+          imageUrl,
+          imageAlt: media?.altText ?? product.title,
+          quantity: item.quantity,
+          unitPrice,
+          compareAtPrice,
+          lineTotal,
+          currency: product.currency || cart.store.defaultCurrency,
+          inStock,
+          availableStock,
+          maxQuantity,
+          isAvailable,
+          availabilityStatus,
+          blockingReason,
+        };
+
+        storeItems.push(mapped);
+        allItems.push(mapped);
       }
 
-      await tx.cartItem.deleteMany({
-        where: { cartId: guestCart.id },
-      });
-
-      await tx.cart.update({
-        where: { id: guestCart.id },
-        data: {
-          status: CartStatus.abandoned,
-          sessionToken: null,
-        },
-      });
-
-      const reloaded = await tx.cart.findUniqueOrThrow({
-        where: { id: targetCart.id },
-        include: CART_ITEM_WITH_VARIANT_INCLUDE,
-      });
-
-      await this.auditService.record(
-        {
-          storeId: store.id,
-          actorId: user.id,
-          action: 'cart.merged',
-          resourceType: 'cart',
-          resourceId: reloaded.id,
-          beforeData: {
-            guestCartId: guestCart.id,
-            guestItemCount: guestCart.items.length,
-          },
-          afterData: {
-            targetCartId: reloaded.id,
-            mergedItemCount,
-            skippedInactiveCount,
-          },
-          ipAddress: auditMeta.ipAddress,
-          userAgent: auditMeta.userAgent,
-        },
-        tx,
-      );
-
-      return {
-        cart: reloaded,
-        mergedItemCount,
-        skippedInactiveCount,
-      };
-    });
+      if (storeItems.length > 0) {
+        stores.push({
+          cartId: cart.id,
+          storeId: cart.store.id,
+          storeName: cart.store.name,
+          storeSlug: cart.store.slug,
+          currency: cart.store.defaultCurrency,
+          itemCount: storeItemCount,
+          subtotal: storeSubtotal,
+          items: storeItems,
+        });
+      }
+    }
 
     return {
-      cart: evaluateCartState(mergeResult.cart).dto,
-      mergedItemCount: mergeResult.mergedItemCount,
-      skippedInactiveCount: mergeResult.skippedInactiveCount,
+      stores,
+      items: allItems,
+      totalQuantity,
+      subtotal: totalSubtotal,
+      currency: stores[0]?.currency ?? 'INR',
+      hasBlockingIssues,
+      warnings,
     };
-  }
-
-  /**
-   * Ensures an active non-expired cart matching the resolved actor context exists,
-   * automatically expiring stale overdue checkouts if present before throwing on active checkouts.
-   */
-  async assertNoActiveOpenCheckout(
-    tx: Prisma.TransactionClient,
-    storeId: string,
-    cartId: string,
-    auditMeta: RequestAuditMeta,
-    now: Date,
-  ): Promise<void> {
-    const openCheckouts = await tx.checkoutSession.findMany({
-      where: {
-        storeId,
-        cartId,
-        status: CheckoutSessionStatus.open,
-      },
-      select: {
-        id: true,
-        expiresAt: true,
-      },
-    });
-
-    for (const checkout of openCheckouts) {
-      if (checkout.expiresAt <= now) {
-        await tx.checkoutSession.updateMany({
-          where: {
-            id: checkout.id,
-            status: CheckoutSessionStatus.open,
-          },
-          data: {
-            status: CheckoutSessionStatus.expired,
-          },
-        });
-        await this.reservationsService.expireReservationByCheckoutSession(
-          null,
-          storeId,
-          checkout.id,
-          auditMeta,
-          tx,
-        );
-      } else {
-        throw new ConflictException({
-          code: ERROR_CODES.INVALID_CHECKOUT_STATE,
-          message: 'Active checkout session must be cancelled before modifying the cart',
-        });
-      }
-    }
-  }
-
-  private async findLatestActiveCart(
-    db: PrismaClientOrTx,
-    storeId: string,
-    scope: { customerId: string } | { sessionToken: string },
-    now: Date,
-  ): Promise<CartWithItemsRecord | null> {
-    const cart = await db.cart.findFirst({
-      where: {
-        storeId,
-        ...scope,
-        status: CartStatus.active,
-      },
-      orderBy: { createdAt: 'desc' },
-      include: CART_ITEM_WITH_VARIANT_INCLUDE,
-    });
-
-    if (!cart) {
-      return null;
-    }
-
-    if (cart.expiresAt && cart.expiresAt <= now) {
-      await db.cart.update({
-        where: { id: cart.id },
-        data: {
-          status: CartStatus.abandoned,
-          sessionToken: null,
-        },
-      });
-      return null;
-    }
-
-    return cart;
-  }
-
-  private async findRequiredActiveCart(
-    db: PrismaClientOrTx,
-    storeId: string,
-    actor: CartActorContext,
-    now: Date,
-  ): Promise<CartWithItemsRecord> {
-    const cart = await this.findLatestActiveCart(
-      db,
-      storeId,
-      actor.customerId ? { customerId: actor.customerId } : { sessionToken: actor.sessionToken! },
-      now,
-    );
-
-    if (!cart) {
-      throw new NotFoundException({
-        code: ERROR_CODES.NOT_FOUND,
-        message: 'Active cart not found',
-      });
-    }
-
-    return cart;
-  }
-
-  private async loadPurchasableVariant(db: PrismaClientOrTx, storeId: string, variantId: string) {
-    const variant = await db.productVariant.findFirst({
-      where: {
-        id: variantId,
-        storeId,
-      },
-      include: {
-        product: {
-          select: {
-            id: true,
-            title: true,
-            status: true,
-            currency: true,
-            deletedAt: true,
-            metadata: true,
-          },
-        },
-        inventoryItem: {
-          select: {
-            id: true,
-            onHand: true,
-            reserved: true,
-            available: true,
-            trackInventory: true,
-          },
-        },
-      },
-    });
-
-    if (
-      !variant ||
-      !variant.isActive ||
-      variant.product.deletedAt !== null ||
-      variant.product.status !== ProductStatus.active
-    ) {
-      throw new NotFoundException({
-        code: ERROR_CODES.NOT_FOUND,
-        message: 'Product variant not found or unavailable',
-      });
-    }
-
-    return variant;
-  }
-
-  private assertVariantStockSatisfied(
-    variant: {
-      id: string;
-      sku: string;
-      product: { metadata: Prisma.JsonValue };
-      inventoryItem: { onHand: number; reserved: number; trackInventory: boolean } | null;
-    },
-    requestedQuantity: number,
-  ): void {
-    if (!variant.inventoryItem) {
-      if (isProductTrackingRequired(variant.product.metadata)) {
-        throw new ConflictException({
-          code: ERROR_CODES.INVENTORY_NOT_INITIALIZED,
-          message: `Inventory has not been initialized for tracked variant ${variant.sku}`,
-        });
-      }
-      return;
-    }
-
-    if (!variant.inventoryItem.trackInventory) {
-      return;
-    }
-
-    const available = computeLiveAvailableStock(variant.inventoryItem);
-    if (available < requestedQuantity) {
-      throw new ConflictException({
-        code: ERROR_CODES.INSUFFICIENT_STOCK,
-        message: `Insufficient stock for variant ${variant.sku}: requested ${requestedQuantity}, available ${available}`,
-      });
-    }
   }
 }

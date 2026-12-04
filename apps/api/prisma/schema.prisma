@@ -185,13 +185,17 @@ model User {
   createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  ownedStores        Store[]             @relation("StoreOwner")
-  storeMemberships   StoreMember[]       @relation("StoreMemberUser")
-  invitedMembers     StoreMember[]       @relation("StoreMemberInviter")
-  inventoryMovements InventoryMovement[] @relation("InventoryMovementActor")
+  ownedStores        Store[]              @relation("StoreOwner")
+  storeMemberships   StoreMember[]        @relation("StoreMemberUser")
+  invitedMembers     StoreMember[]        @relation("StoreMemberInviter")
+  inventoryMovements InventoryMovement[]  @relation("InventoryMovementActor")
   customerProfiles   Customer[]
-  createdRefunds     Refund[]            @relation("RefundCreator")
-  auditLogs          AuditLog[]          @relation("AuditActor")
+  addresses          UserAddress[]
+  checkoutSessions   CheckoutSession[]
+  orders             Order[]
+  orderStatusChanges OrderStatusHistory[] @relation("OrderStatusActor")
+  createdRefunds     Refund[]             @relation("RefundCreator")
+  auditLogs          AuditLog[]           @relation("AuditActor")
   notifications      Notification[]
 
   @@map("users")
@@ -211,37 +215,38 @@ model Store {
   createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  owner              User                @relation("StoreOwner", fields: [ownerId], references: [id], onDelete: Restrict)
-  members            StoreMember[]
-  domains            StoreDomain[]
-  categories         Category[]
-  products           Product[]
-  productVariants    ProductVariant[]
-  productCategories  ProductCategory[]
-  productMedia       ProductMedia[]
-  inventoryItems     InventoryItem[]
-  inventoryMovements InventoryMovement[]
-  customers          Customer[]
-  customerAddresses  CustomerAddress[]
-  carts              Cart[]
-  cartItems          CartItem[]
+  owner                  User                    @relation("StoreOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  members                StoreMember[]
+  domains                StoreDomain[]
+  categories             Category[]
+  products               Product[]
+  productVariants        ProductVariant[]
+  productCategories      ProductCategory[]
+  productMedia           ProductMedia[]
+  inventoryItems         InventoryItem[]
+  inventoryMovements     InventoryMovement[]
+  customers              Customer[]
+  customerAddresses      CustomerAddress[]
+  carts                  Cart[]
+  cartItems              CartItem[]
   checkoutSessions       CheckoutSession[]
   stockReservationGroups StockReservationGroup[]
   stockReservations      StockReservation[]
-  orders             Order[]
-  orderItems         OrderItem[]
-  orderAddresses     OrderAddress[]
-  payments           Payment[]
-  paymentEvents      PaymentEvent[]
-  refunds            Refund[]
-  shipments          Shipment[]
-  shipmentEvents     ShipmentEvent[]
-  coupons            Coupon[]
-  couponRedemptions  CouponRedemption[]
-  subscriptions      Subscription[]
-  auditLogs          AuditLog[]
-  notifications      Notification[]
-  outboxEvents       OutboxEvent[]
+  orders                 Order[]
+  orderItems             OrderItem[]
+  orderAddresses         OrderAddress[]
+  orderStatusHistory     OrderStatusHistory[]
+  payments               Payment[]
+  paymentEvents          PaymentEvent[]
+  refunds                Refund[]
+  shipments              Shipment[]
+  shipmentEvents         ShipmentEvent[]
+  coupons                Coupon[]
+  couponRedemptions      CouponRedemption[]
+  subscriptions          Subscription[]
+  auditLogs              AuditLog[]
+  notifications          Notification[]
+  outboxEvents           OutboxEvent[]
 
   @@index([ownerId], map: "stores_owner_id_idx")
   @@index([status], map: "stores_status_idx")
@@ -507,6 +512,28 @@ model CustomerAddress {
   @@map("customer_addresses")
 }
 
+model UserAddress {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  label         String?
+  recipientName String   @map("recipient_name")
+  phone         String?
+  line1         String
+  line2         String?
+  city          String
+  state         String
+  postalCode    String   @map("postal_code")
+  countryCode   String   @default("IN") @map("country_code")
+  isDefault     Boolean  @default(false) @map("is_default")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "user_addresses_user_id_idx")
+  @@map("user_addresses")
+}
+
 model Cart {
   id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   storeId      String     @map("store_id") @db.Uuid
@@ -554,32 +581,36 @@ model CartItem {
 // ============================================================================
 
 model CheckoutSession {
-  id                 String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  storeId            String                @map("store_id") @db.Uuid
-  cartId             String                @map("cart_id") @db.Uuid
-  customerId         String?               @map("customer_id") @db.Uuid
-  couponId           String?               @map("coupon_id") @db.Uuid
-  shippingAddressId  String?               @map("shipping_address_id") @db.Uuid
-  subtotal           Decimal               @default(0) @db.Decimal(12, 2)
-  discountTotal      Decimal               @default(0) @map("discount_total") @db.Decimal(12, 2)
-  taxTotal           Decimal               @default(0) @map("tax_total") @db.Decimal(12, 2)
-  shippingTotal      Decimal               @default(0) @map("shipping_total") @db.Decimal(12, 2)
-  grandTotal         Decimal               @default(0) @map("grand_total") @db.Decimal(12, 2)
-  currency           String                @default("INR")
-  status             CheckoutSessionStatus @default(open)
-  idempotencyKey     String?               @map("idempotency_key")
-  requestFingerprint String?               @map("request_fingerprint")
-  customerEmail      String?               @map("customer_email")
-  shippingAddress    Json?                 @map("shipping_address") @db.JsonB
-  billingAddress     Json?                 @map("billing_address") @db.JsonB
-  notes              String?
-  expiresAt          DateTime              @map("expires_at") @db.Timestamptz(6)
-  createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                      String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId                 String                @map("store_id") @db.Uuid
+  cartId                  String                @map("cart_id") @db.Uuid
+  customerId              String?               @map("customer_id") @db.Uuid
+  userId                  String?               @map("user_id") @db.Uuid
+  couponId                String?               @map("coupon_id") @db.Uuid
+  shippingAddressId       String?               @map("shipping_address_id") @db.Uuid
+  subtotal                Decimal               @default(0) @db.Decimal(12, 2)
+  discountTotal           Decimal               @default(0) @map("discount_total") @db.Decimal(12, 2)
+  taxTotal                Decimal               @default(0) @map("tax_total") @db.Decimal(12, 2)
+  shippingTotal           Decimal               @default(0) @map("shipping_total") @db.Decimal(12, 2)
+  grandTotal              Decimal               @default(0) @map("grand_total") @db.Decimal(12, 2)
+  currency                String                @default("INR")
+  status                  CheckoutSessionStatus @default(open)
+  idempotencyKey          String?               @map("idempotency_key")
+  checkoutGroupKey        String?               @map("checkout_group_key")
+  requestFingerprint      String?               @map("request_fingerprint")
+  customerEmail           String?               @map("customer_email")
+  shippingAddress         Json?                 @map("shipping_address") @db.JsonB
+  shippingAddressSnapshot Json                  @default("{}") @map("shipping_address_snapshot") @db.JsonB
+  billingAddress          Json?                 @map("billing_address") @db.JsonB
+  notes                   String?
+  expiresAt               DateTime              @map("expires_at") @db.Timestamptz(6)
+  createdAt               DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   store                  Store                   @relation(fields: [storeId], references: [id], onDelete: Cascade)
   cart                   Cart                    @relation(fields: [cartId], references: [id], onDelete: Restrict)
   customer               Customer?               @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  user                   User?                   @relation(fields: [userId], references: [id], onDelete: SetNull)
   coupon                 Coupon?                 @relation(fields: [couponId], references: [id], onDelete: SetNull)
   shippingAddressRef     CustomerAddress?        @relation("CheckoutShippingAddress", fields: [shippingAddressId], references: [id], onDelete: SetNull)
   stockReservationGroups StockReservationGroup[]
@@ -589,6 +620,7 @@ model CheckoutSession {
   @@index([storeId], map: "checkout_sessions_store_id_idx")
   @@index([cartId], map: "checkout_sessions_cart_id_idx")
   @@index([customerId], map: "checkout_sessions_customer_id_idx")
+  @@index([userId], map: "checkout_sessions_user_id_idx")
   @@index([couponId], map: "checkout_sessions_coupon_id_idx")
   @@index([shippingAddressId], map: "checkout_sessions_shipping_address_id_idx")
   @@map("checkout_sessions")
@@ -647,30 +679,37 @@ model StockReservation {
 }
 
 model Order {
-  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  storeId           String        @map("store_id") @db.Uuid
-  orderNumber       String        @map("order_number")
-  customerId        String?       @map("customer_id") @db.Uuid
-  checkoutSessionId String?       @map("checkout_session_id") @db.Uuid
-  status            OrderStatus   @default(pending)
-  paymentStatus     PaymentStatus @default(unpaid) @map("payment_status")
-  subtotal          Decimal       @db.Decimal(12, 2)
-  discountTotal     Decimal       @default(0) @map("discount_total") @db.Decimal(12, 2)
-  taxTotal          Decimal       @default(0) @map("tax_total") @db.Decimal(12, 2)
-  shippingTotal     Decimal       @default(0) @map("shipping_total") @db.Decimal(12, 2)
-  grandTotal        Decimal       @map("grand_total") @db.Decimal(12, 2)
-  currency          String        @default("INR")
-  notes             String?
-  placedAt          DateTime      @default(now()) @map("placed_at") @db.Timestamptz(6)
-  cancelledAt       DateTime?     @map("cancelled_at") @db.Timestamptz(6)
-  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                 String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId            String        @map("store_id") @db.Uuid
+  orderNumber        String        @map("order_number")
+  customerId         String?       @map("customer_id") @db.Uuid
+  userId             String?       @map("user_id") @db.Uuid
+  checkoutSessionId  String?       @map("checkout_session_id") @db.Uuid
+  checkoutGroupKey   String?       @map("checkout_group_key")
+  status             OrderStatus   @default(pending)
+  paymentStatus      PaymentStatus @default(unpaid) @map("payment_status")
+  subtotal           Decimal       @db.Decimal(12, 2)
+  discountTotal      Decimal       @default(0) @map("discount_total") @db.Decimal(12, 2)
+  taxTotal           Decimal       @default(0) @map("tax_total") @db.Decimal(12, 2)
+  shippingTotal      Decimal       @default(0) @map("shipping_total") @db.Decimal(12, 2)
+  grandTotal         Decimal       @map("grand_total") @db.Decimal(12, 2)
+  currency           String        @default("INR")
+  notes              String?
+  cancellationReason String?       @map("cancellation_reason")
+  placedAt           DateTime      @default(now()) @map("placed_at") @db.Timestamptz(6)
+  cancelledAt        DateTime?     @map("cancelled_at") @db.Timestamptz(6)
+  deliveredAt        DateTime?     @map("delivered_at") @db.Timestamptz(6)
+  refundedAt         DateTime?     @map("refunded_at") @db.Timestamptz(6)
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  store             Store              @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  customer          Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  checkoutSession   CheckoutSession?   @relation(fields: [checkoutSessionId], references: [id], onDelete: SetNull)
+  store             Store                @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  customer          Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  user              User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  checkoutSession   CheckoutSession?     @relation(fields: [checkoutSessionId], references: [id], onDelete: SetNull)
   items             OrderItem[]
   addresses         OrderAddress[]
+  statusHistory     OrderStatusHistory[]
   payments          Payment[]
   refunds           Refund[]
   shipments         Shipment[]
@@ -679,10 +718,31 @@ model Order {
   @@unique([storeId, orderNumber], map: "orders_store_order_number_unique")
   @@index([storeId], map: "orders_store_id_idx")
   @@index([customerId], map: "orders_customer_id_idx")
+  @@index([userId, placedAt(sort: Desc)], map: "orders_user_id_placed_idx")
   @@index([checkoutSessionId], map: "orders_checkout_session_id_idx")
   @@index([storeId, status, placedAt(sort: Desc)], map: "orders_store_status_placed_idx")
   @@index([storeId, paymentStatus, placedAt(sort: Desc)], map: "orders_store_payment_placed_idx")
   @@map("orders")
+}
+
+model OrderStatusHistory {
+  id         String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId    String       @map("store_id") @db.Uuid
+  orderId    String       @map("order_id") @db.Uuid
+  fromStatus OrderStatus? @map("from_status")
+  toStatus   OrderStatus  @map("to_status")
+  actorId    String?      @map("actor_id") @db.Uuid
+  actorType  String       @map("actor_type")
+  reason     String?
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  actor User? @relation("OrderStatusActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([orderId, createdAt(sort: Asc)], map: "order_status_history_order_created_idx")
+  @@index([storeId, createdAt(sort: Desc)], map: "order_status_history_store_created_idx")
+  @@map("order_status_history")
 }
 
 model OrderItem {
@@ -791,6 +851,8 @@ model Refund {
   reason           String?
   status           RefundStatus @default(pending)
   createdById      String?      @map("created_by") @db.Uuid
+  completedAt      DateTime?    @map("completed_at") @db.Timestamptz(6)
+  failureReason    String?      @map("failure_reason")
   createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
