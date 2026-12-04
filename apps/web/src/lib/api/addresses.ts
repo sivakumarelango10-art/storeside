@@ -15,9 +15,8 @@ export function createAddress(
   accessToken: string,
   input: SaveAddressInput
 ): Promise<UserAddress> {
-  return apiClient.post<UserAddress>("/account/addresses", {
+  return apiClient.post<UserAddress>("/account/addresses", input, {
     accessToken,
-    body: input,
   });
 }
 
@@ -26,19 +25,26 @@ export function updateAddress(
   addressId: string,
   input: Partial<SaveAddressInput>
 ): Promise<UserAddress> {
-  return apiClient.patch<UserAddress>(`/account/addresses/${addressId}`, {
-    accessToken,
-    body: input,
-  });
+  return apiClient.patch<UserAddress>(
+    `/account/addresses/${addressId}`,
+    input,
+    {
+      accessToken,
+    }
+  );
 }
 
 export function setDefaultAddress(
   accessToken: string,
   addressId: string
 ): Promise<UserAddress> {
-  return apiClient.post<UserAddress>(`/account/addresses/${addressId}/default`, {
-    accessToken,
-  });
+  return apiClient.post<UserAddress>(
+    `/account/addresses/${addressId}/default`,
+    undefined,
+    {
+      accessToken,
+    }
+  );
 }
 
 export function deleteAddress(

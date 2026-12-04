@@ -177,4 +177,75 @@ describe('Phase 2 Unit Tests: CatalogService', () => {
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  it('acquires a FOR UPDATE row lock and re-reads inventory before applying adjustments', async () => {
+    const queryRawUnsafe = vi.fn().mockResolvedValue([{ id: 'inv-1' }]);
+    const findUnique = vi.fn().mockResolvedValue({
+      id: 'inv-1',
+      variantId: VARIANT_ID,
+      onHand: 4,
+      reserved: 3,
+      lowStockThreshold: 2,
+      trackInventory: true,
+      updatedAt: new Date(),
+    });
+    const update = vi.fn();
+
+    const txClient = {
+      $queryRawUnsafe: queryRawUnsafe,
+      product: {
+        findFirst: vi.fn().mockResolvedValue({ id: PRODUCT_ID }),
+      },
+      productVariant: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: VARIANT_ID,
+          productId: PRODUCT_ID,
+          storeId: STORE_ID,
+          // Stale snapshot read before FOR UPDATE (onHand: 10) vs locked row (onHand: 4, reserved: 3)
+          inventoryItem: {
+            id: 'inv-1',
+            variantId: VARIANT_ID,
+            onHand: 10,
+            reserved: 3,
+            lowStockThreshold: 2,
+            trackInventory: true,
+            updatedAt: new Date(),
+          },
+        }),
+      },
+      inventoryItem: {
+        findUnique,
+        update,
+      },
+    };
+    const mockPrisma = {
+      $transaction: vi.fn(async (cb: (tx: typeof txClient) => Promise<unknown>) => cb(txClient)),
+    } as unknown as PrismaService;
+
+    const service = new CatalogService(
+      mockPrisma,
+      new AuditService(mockPrisma),
+      createSupabaseStub(),
+    );
+
+    await expect(
+      service.adjustVariantInventory(
+        STORE_ID,
+        PRODUCT_ID,
+        VARIANT_ID,
+        ACTOR_ID,
+        { delta: -2, reason: InventoryMovementReason.adjustment },
+        { ipAddress: null, userAgent: null },
+      ),
+    ).rejects.toMatchObject({
+      response: { code: 'INVALID_INVENTORY_ADJUSTMENT' },
+    });
+
+    expect(queryRawUnsafe).toHaveBeenCalledWith(
+      'SELECT id FROM public.inventory_items WHERE variant_id = $1::uuid FOR UPDATE',
+      VARIANT_ID,
+    );
+    expect(findUnique).toHaveBeenCalledWith({ where: { variantId: VARIANT_ID } });
+    expect(update).not.toHaveBeenCalled();
+  });
 });

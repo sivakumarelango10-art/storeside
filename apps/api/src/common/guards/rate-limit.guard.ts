@@ -29,7 +29,10 @@ export function resolveRateLimitPolicy(path: string, method: string): RateLimitP
   if (path.startsWith('/api/v1/auth/sync') || (path === '/api/v1/auth/me' && method !== 'GET')) {
     return { bucket: 'auth_write', limit: 30, windowMs: DEFAULT_WINDOW_MS };
   }
-  if (path.startsWith('/api/v1/checkout')) {
+  if (
+    path.startsWith('/api/v1/checkout') ||
+    /^\/api\/v1\/storefront\/[^/]+\/checkout(?:\/|$)/.test(path)
+  ) {
     return { bucket: 'checkout', limit: 20, windowMs: DEFAULT_WINDOW_MS };
   }
   if (path.startsWith('/api/v1/admin')) {

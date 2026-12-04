@@ -22,10 +22,13 @@ export function addServerCartItem(
   variantId: string,
   quantity: number
 ): Promise<ServerCartResponse> {
-  return apiClient.post<ServerCartResponse>("/cart/items", {
-    accessToken,
-    body: { variantId, quantity },
-  });
+  return apiClient.post<ServerCartResponse>(
+    "/cart/items",
+    { variantId, quantity },
+    {
+      accessToken,
+    }
+  );
 }
 
 export function updateServerCartItem(
@@ -33,10 +36,13 @@ export function updateServerCartItem(
   itemId: string,
   quantity: number
 ): Promise<ServerCartResponse> {
-  return apiClient.patch<ServerCartResponse>(`/cart/items/${itemId}`, {
-    accessToken,
-    body: { quantity },
-  });
+  return apiClient.patch<ServerCartResponse>(
+    `/cart/items/${itemId}`,
+    { quantity },
+    {
+      accessToken,
+    }
+  );
 }
 
 export function removeServerCartItem(
@@ -62,8 +68,11 @@ export function mergeGuestCart(
   accessToken: string,
   items: MergeGuestCartItemInput[]
 ): Promise<ServerCartResponse> {
-  return apiClient.post<ServerCartResponse>("/cart/merge", {
-    accessToken,
-    body: { items },
-  });
+  return apiClient.post<ServerCartResponse>(
+    "/cart/merge",
+    { items },
+    {
+      accessToken,
+    }
+  );
 }

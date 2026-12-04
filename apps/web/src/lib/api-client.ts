@@ -240,15 +240,23 @@ async function requestPaginated<T>(
   };
 }
 
+type RequestBodyArg<TBody> = TBody extends { accessToken: unknown } ? never : TBody;
+
 export const apiClient = {
   get: <T>(path: string, options?: ApiRequestOptions) =>
     requestData<T>("GET", path, options),
   getPaginated: <T>(path: string, options?: ApiRequestOptions) =>
     requestPaginated<T>(path, options),
-  post: <T>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, "body">) =>
-    requestData<T>("POST", path, { ...options, body }),
-  patch: <T>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, "body">) =>
-    requestData<T>("PATCH", path, { ...options, body }),
+  post: <T, TBody = unknown>(
+    path: string,
+    body?: RequestBodyArg<TBody>,
+    options?: Omit<ApiRequestOptions, "body">
+  ) => requestData<T>("POST", path, { ...options, body }),
+  patch: <T, TBody = unknown>(
+    path: string,
+    body?: RequestBodyArg<TBody>,
+    options?: Omit<ApiRequestOptions, "body">
+  ) => requestData<T>("PATCH", path, { ...options, body }),
   delete: <T>(path: string, options?: ApiRequestOptions) =>
     requestData<T>("DELETE", path, options),
 };
