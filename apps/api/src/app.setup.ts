@@ -46,7 +46,14 @@ export function configureApp(app: INestApplication): OpenAPIObject | null {
     origin: corsOrigins.length > 0 ? corsOrigins : false,
     credentials: true,
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id', 'x-cart-token'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-request-id',
+      'x-cart-token',
+      'x-cart-session',
+      'idempotency-key',
+    ],
     exposedHeaders: ['x-request-id'],
   });
 

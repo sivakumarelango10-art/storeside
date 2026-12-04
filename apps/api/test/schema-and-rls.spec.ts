@@ -30,8 +30,8 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8');
   const seedSql = readFileSync(SEED_PATH, 'utf8');
 
-  it('has all 12 ordered SQL migration files', () => {
-    expect(migrations.length).toBe(12);
+  it('has all 13 ordered SQL migration files', () => {
+    expect(migrations.length).toBe(13);
     expect(migrations.map((m) => m.file)).toEqual([
       '202612020001_extensions_and_enums.sql',
       '202612020002_identity_and_tenancy.sql',
@@ -45,6 +45,7 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       '202612020010_rls_policies_and_helpers.sql',
       '202612040011_storage_product_media_bucket.sql',
       '202612040012_inventory_reservations_enhancements.sql',
+      '202612040013_cart_and_checkout_enhancements.sql',
     ]);
   });
 
@@ -249,6 +250,31 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
     );
     expect(prismaSchema).toContain(
       'checkoutSessionId String?                @map("checkout_session_id") @db.Uuid',
+    );
+  });
+
+  it('enforces price snapshot precision, single open checkout per cart, and Prisma sync in migration 0013', () => {
+    const rawCheckoutMigration =
+      migrations.find((m) => m.file === '202612040013_cart_and_checkout_enhancements.sql')?.sql ??
+      '';
+    const checkoutMigration = stripSqlComments(rawCheckoutMigration);
+
+    expect(checkoutMigration).not.toEqual('');
+    expect(checkoutMigration.toLowerCase()).not.toContain('concurrently');
+    expect(checkoutMigration).toContain('add column unit_price_snapshot numeric(12, 2);');
+    expect(checkoutMigration).toContain(
+      "create unique index checkout_sessions_cart_open_uidx\n  on public.checkout_sessions (cart_id)\n  where status = 'open';",
+    );
+    expect(checkoutMigration).toContain('references public.customer_addresses (id)');
+
+    expect(prismaSchema).toContain(
+      'unitPriceSnapshot Decimal? @map("unit_price_snapshot") @db.Decimal(12, 2)',
+    );
+    expect(prismaSchema).toContain(
+      'shippingAddressId  String?               @map("shipping_address_id") @db.Uuid',
+    );
+    expect(prismaSchema).toContain(
+      'requestFingerprint String?               @map("request_fingerprint")',
     );
   });
 });
