@@ -6,6 +6,7 @@ import { StorefrontProvider } from "@/components/providers/storefront-provider";
 import { AnnouncementBar } from "@/components/layout/announcement-bar";
 import { SiteHeader } from "@/components/layout/site-header";
 import { SiteFooter } from "@/components/layout/site-footer";
+import { getSiteMetadataBase } from "@/lib/seo";
 import "./globals.css";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
@@ -33,6 +34,7 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
+  metadataBase: getSiteMetadataBase(),
   title: {
     default: "StoreSide — Thoughtfully Made Goods from Independent Stores",
     template: "%s | StoreSide",

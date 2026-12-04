@@ -34,6 +34,14 @@ const envSchema = z
     SUPABASE_SECRET_KEY: optionalNonEmptyString,
     SUPABASE_JWKS_URL: optionalUrlString,
     SUPABASE_JWKS: optionalNonEmptyString,
+    SUPABASE_STORAGE_BUCKET_MEDIA: z.preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+      z.string().min(1).default('product-media'),
+    ),
+    RESERVATION_EXPIRY_ENABLED: booleanFlagSchema.optional(),
+    RESERVATION_EXPIRY_INTERVAL_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
+    RESERVATION_EXPIRY_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(50),
+    RESERVATION_EXPIRY_MAX_BATCHES_PER_RUN: z.coerce.number().int().min(1).max(100).default(10),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production') {
@@ -62,9 +70,13 @@ const envSchema = z
     }
   });
 
-export type ValidatedEnv = Omit<z.infer<typeof envSchema>, 'CORS_ORIGINS' | 'SWAGGER_ENABLED'> & {
+export type ValidatedEnv = Omit<
+  z.infer<typeof envSchema>,
+  'CORS_ORIGINS' | 'SWAGGER_ENABLED' | 'RESERVATION_EXPIRY_ENABLED'
+> & {
   CORS_ORIGINS: string[];
   SWAGGER_ENABLED: boolean;
+  RESERVATION_EXPIRY_ENABLED: boolean;
 };
 
 /**
@@ -88,5 +100,6 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
     ...data,
     CORS_ORIGINS: corsOrigins,
     SWAGGER_ENABLED: data.SWAGGER_ENABLED ?? data.NODE_ENV !== 'production',
+    RESERVATION_EXPIRY_ENABLED: data.RESERVATION_EXPIRY_ENABLED ?? data.NODE_ENV !== 'test',
   };
 }

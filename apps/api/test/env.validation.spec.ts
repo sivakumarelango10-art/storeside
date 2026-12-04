@@ -10,6 +10,13 @@ describe('validateEnv', () => {
     expect(env.CORS_ORIGINS).toEqual(['http://localhost:3000']);
     expect(env.SWAGGER_ENABLED).toBe(true);
     expect(env.LOG_LEVEL).toBe('info');
+    expect(env.RESERVATION_EXPIRY_ENABLED).toBe(true);
+    expect(env.RESERVATION_EXPIRY_INTERVAL_MS).toBe(60000);
+    expect(env.RESERVATION_EXPIRY_BATCH_SIZE).toBe(50);
+    expect(env.RESERVATION_EXPIRY_MAX_BATCHES_PER_RUN).toBe(10);
+
+    const testEnv = validateEnv({ NODE_ENV: 'test' });
+    expect(testEnv.RESERVATION_EXPIRY_ENABLED).toBe(false);
   });
 
   it('parses comma-separated CORS origins and explicit SWAGGER_ENABLED flag', () => {

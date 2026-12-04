@@ -30,8 +30,8 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8');
   const seedSql = readFileSync(SEED_PATH, 'utf8');
 
-  it('has all ordered SQL migration files', () => {
-    expect(migrations.length).toBe(11);
+  it('has all 13 ordered SQL migration files', () => {
+    expect(migrations.length).toBe(13);
     expect(migrations.map((m) => m.file)).toEqual([
       '202612020001_extensions_and_enums.sql',
       '202612020002_identity_and_tenancy.sql',
@@ -43,6 +43,8 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       '202612020008_coupons_and_subscriptions.sql',
       '202612020009_audit_notifications_and_outbox.sql',
       '202612020010_rls_policies_and_helpers.sql',
+      '202612040011_storage_product_media_bucket.sql',
+      '202612040012_inventory_reservations_enhancements.sql',
       '202612040013_phase4_cart_checkout_orders.sql',
     ]);
   });
@@ -109,7 +111,7 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       ),
     );
 
-    expect(tableMatches.length).toBe(36);
+    expect(tableMatches.length).toBe(37);
     for (const table of tableMatches) {
       expect(rlsMatches.has(table), `Missing ENABLE ROW LEVEL SECURITY for public.${table}`).toBe(
         true,
@@ -155,8 +157,8 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   });
 
   it('allows PrismaService to remain unconfigured safely when DATABASE_URL is absent', async () => {
-    const previousDatabaseUrl = process.env.DATABASE_URL;
-    delete process.env.DATABASE_URL;
+    const previousDatabaseUrl = process.env['DATABASE_URL'];
+    delete process.env['DATABASE_URL'];
     try {
       const env = validateEnv({});
       const configService = new ConfigService<ValidatedEnv, true>(env);
@@ -168,8 +170,85 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       await expect(prisma.onModuleDestroy()).resolves.toBeUndefined();
     } finally {
       if (previousDatabaseUrl !== undefined) {
-        process.env.DATABASE_URL = previousDatabaseUrl;
+        process.env['DATABASE_URL'] = previousDatabaseUrl;
       }
     }
+  });
+
+  it('enforces signed-upload-only writes and denies anonymous listing on product-media Storage bucket', () => {
+    const rawStorageMigration =
+      migrations.find((m) => m.file === '202612040011_storage_product_media_bucket.sql')?.sql ?? '';
+    const storageMigration = stripSqlComments(rawStorageMigration);
+
+    expect(storageMigration).not.toEqual('');
+    expect(storageMigration.toLowerCase()).not.toContain('alter table storage.objects');
+    expect(storageMigration.toLowerCase()).not.toContain('for select to anon');
+    expect(storageMigration).toContain("'product-media'");
+    expect(storageMigration).toContain('5242880');
+    expect(storageMigration).toContain('create policy product_media_bucket_select_member');
+    expect(storageMigration).toContain('private.is_store_member');
+    expect(storageMigration).toContain('private.is_platform_admin');
+
+    // Direct INSERT, UPDATE, and DELETE policies must NOT exist; uploads/deletes go via backend signed URLs / admin client
+    const directWritePolicies = storageMigration
+      .split(';')
+      .filter((stmt) => /create policy[\s\S]*for (insert|update|delete|all)\b/i.test(stmt));
+    expect(directWritePolicies).toHaveLength(0);
+    expect(storageMigration).not.toContain('create policy product_media_bucket_insert_member');
+    expect(storageMigration).not.toContain('create policy product_media_bucket_update_member');
+    expect(storageMigration).not.toContain('create policy product_media_bucket_delete_member');
+  });
+
+  it('enforces server-only RLS, available stock trigger invariants, and group uniqueness in migration 0012', () => {
+    const rawInventoryMigration =
+      migrations.find((m) => m.file === '202612040012_inventory_reservations_enhancements.sql')
+        ?.sql ?? '';
+    const inventoryMigration = stripSqlComments(rawInventoryMigration).replace(/\r\n/g, '\n');
+
+    expect(inventoryMigration).not.toEqual('');
+    expect(inventoryMigration.toLowerCase()).not.toContain('concurrently');
+
+    // stock_reservation_groups must stay server-only (RLS enabled, zero client policies)
+    expect(inventoryMigration).toContain(
+      'alter table public.stock_reservation_groups enable row level security;',
+    );
+    expect(inventoryMigration.toLowerCase()).not.toContain('create policy');
+
+    // Multi-item group idempotency, active checkout uniqueness, and per-item uniqueness
+    expect(inventoryMigration).toContain(
+      'constraint stock_reservation_groups_store_idem_unique unique (store_id, idempotency_key)',
+    );
+    expect(inventoryMigration).toContain(
+      'create unique index stock_reservation_groups_checkout_active_uidx',
+    );
+    expect(inventoryMigration).toContain(
+      'constraint stock_reservations_group_item_unique unique (group_id, inventory_item_id)',
+    );
+
+    // Backfill and trigger-maintained available stock invariants
+    expect(inventoryMigration).toContain(
+      'update public.inventory_items\n  set available = on_hand - reserved;',
+    );
+    expect(inventoryMigration).toContain(
+      'constraint inventory_items_available_nonneg_check check (available >= 0)',
+    );
+    expect(inventoryMigration).toContain(
+      'constraint inventory_items_available_sync_check check (available = on_hand - reserved)',
+    );
+    expect(inventoryMigration).toContain(
+      'create or replace function private.sync_inventory_available()',
+    );
+    expect(inventoryMigration).toContain("set search_path = ''");
+    expect(inventoryMigration).toContain('create trigger trg_inventory_items_sync_available');
+
+    // Prisma schema synchronization for 0012 additions
+    expect(prismaSchema).toContain('model StockReservationGroup');
+    expect(prismaSchema).toContain('available         Int      @default(0)');
+    expect(prismaSchema).toContain(
+      'groupId           String                 @map("group_id") @db.Uuid',
+    );
+    expect(prismaSchema).toContain(
+      'checkoutSessionId String?                @map("checkout_session_id") @db.Uuid',
+    );
   });
 });

@@ -15,6 +15,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { CartModule } from './modules/cart/cart.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { HealthModule } from './modules/health/health.module';
+import { InventoryModule } from './modules/inventory/inventory.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { StaffModule } from './modules/staff/staff.module';
@@ -41,6 +42,7 @@ import { SupabaseModule } from './modules/supabase/supabase.module';
     StoresModule,
     StaffModule,
     CatalogModule,
+    InventoryModule,
     AdminModule,
   ],
   providers: [
