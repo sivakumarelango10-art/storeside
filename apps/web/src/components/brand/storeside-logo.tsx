@@ -5,6 +5,7 @@ interface StoreSideLogoProps {
   className?: string;
   variant?: "dark" | "light";
   showTagline?: boolean;
+  hideTaglineOnMobile?: boolean;
 }
 
 /** Original StoreSide botanical-storefront emblem and wordmark. */
@@ -12,6 +13,7 @@ export function StoreSideLogo({
   className,
   variant = "dark",
   showTagline = false,
+  hideTaglineOnMobile = false,
 }: StoreSideLogoProps) {
   const isLight = variant === "light";
 
@@ -69,6 +71,7 @@ export function StoreSideLogo({
           <span
             className={cn(
               "mt-0.5 text-[11px] font-medium tracking-wide",
+              hideTaglineOnMobile && "hidden sm:block",
               isLight ? "text-white/75" : "text-ink-muted"
             )}
           >

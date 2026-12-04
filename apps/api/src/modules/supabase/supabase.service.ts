@@ -1,10 +1,12 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import WebSocket from 'ws';
 import { ERROR_CODES } from '../../common/constants/error-codes';
 import { VerifiedTokenClaims } from '../../common/interfaces/authenticated-user.interface';
 import { ValidatedEnv } from '../../config/env.validation';
+
+export const PRODUCT_MEDIA_BUCKET = 'product-media';
 
 interface SupabaseServerCoreModule {
   resolveEnv: (overrides?: Record<string, unknown>) => {
@@ -152,5 +154,76 @@ export class SupabaseService {
       env: this.buildEnvOverrides(),
       supabaseOptions: this.buildClientOptions(),
     });
+  }
+
+  /**
+   * Resolves a safe public URL for an object stored in the `product-media` bucket.
+   */
+  getPublicProductMediaUrl(storagePath: string): string {
+    if (storagePath.startsWith('https://') || storagePath.startsWith('http://')) {
+      return storagePath;
+    }
+    const baseUrl = this.configService.get('SUPABASE_URL', { infer: true })?.replace(/\/+$/, '');
+    const cleanPath = storagePath.replace(/^\/+/, '');
+    if (!baseUrl) {
+      return `/storage/v1/object/public/${PRODUCT_MEDIA_BUCKET}/${cleanPath}`;
+    }
+    return `${baseUrl}/storage/v1/object/public/${PRODUCT_MEDIA_BUCKET}/${cleanPath}`;
+  }
+
+  /**
+   * Generates a short-lived signed upload URL in the `product-media` bucket via admin credentials.
+   */
+  async createSignedProductMediaUpload(
+    storagePath: string,
+  ): Promise<{ signedUrl: string; token: string; path: string; publicUrl: string }> {
+    const supabaseUrl = this.configService.get('SUPABASE_URL', { infer: true });
+    const secretKey = this.configService.get('SUPABASE_SECRET_KEY', { infer: true });
+    if (!supabaseUrl || !secretKey) {
+      throw new ServiceUnavailableException({
+        code: ERROR_CODES.SERVICE_UNAVAILABLE,
+        message: 'Supabase Storage is not configured',
+      });
+    }
+
+    const admin = await this.createAdminClient();
+    const { data, error } = await admin.storage
+      .from(PRODUCT_MEDIA_BUCKET)
+      .createSignedUploadUrl(storagePath);
+
+    if (error || !data) {
+      throw new ServiceUnavailableException({
+        code: ERROR_CODES.SERVICE_UNAVAILABLE,
+        message: 'Failed to create signed upload URL for product media',
+      });
+    }
+
+    return {
+      signedUrl: data.signedUrl,
+      token: data.token,
+      path: data.path,
+      publicUrl: this.getPublicProductMediaUrl(data.path),
+    };
+  }
+
+  /**
+   * Best-effort deletion of a product media object from Supabase Storage.
+   */
+  async removeProductMediaObject(storagePath: string): Promise<void> {
+    if (storagePath.startsWith('https://') || storagePath.startsWith('http://')) {
+      return;
+    }
+    const supabaseUrl = this.configService.get('SUPABASE_URL', { infer: true });
+    const secretKey = this.configService.get('SUPABASE_SECRET_KEY', { infer: true });
+    if (!supabaseUrl || !secretKey) {
+      return;
+    }
+
+    try {
+      const admin = await this.createAdminClient();
+      await admin.storage.from(PRODUCT_MEDIA_BUCKET).remove([storagePath]);
+    } catch {
+      // Storage cleanup is best-effort so DB removal never leaves orphan state if storage is unreachable.
+    }
   }
 }

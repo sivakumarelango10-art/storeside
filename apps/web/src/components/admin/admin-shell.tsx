@@ -5,478 +5,244 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
-  Bell,
-  ChevronDown,
-  ChevronRight,
-  FolderTree,
+  CreditCard,
+  FileSearch,
+  Layers,
   LayoutDashboard,
-  LogOut,
-  Menu,
-  Package,
-  Search,
-  Settings,
-  ShieldAlert,
-  ShoppingCart,
+  Lock,
+  ShieldCheck,
   Store,
-  UserCircle2,
   Users,
-  X,
 } from "lucide-react";
-import { useAdmin } from "@/components/providers/admin-provider";
-import { cn } from "@/lib/utils";
+import { useAuth } from "@/components/providers/auth-provider";
+import { Badge } from "@/components/ui/badge";
+import { Breadcrumbs, type BreadcrumbItem } from "@/components/ui/breadcrumbs";
+import type {
+  PlatformRole,
+  StoreStatus,
+  SubscriptionStatus,
+} from "@/types/api";
 
-interface AdminNavItem {
-  label: string;
-  href: string;
-  icon: React.ComponentType<{ className?: string }>;
-  matchPrefix: string;
+const ADMIN_NAV_ITEMS = [
+  { href: "/admin", label: "Overview", icon: LayoutDashboard, exact: true },
+  { href: "/admin/stores", label: "Stores", icon: Store, exact: false },
+  { href: "/admin/users", label: "Users", icon: Users, exact: false },
+  { href: "/admin/plans", label: "Plans", icon: Layers, exact: false },
+  {
+    href: "/admin/subscriptions",
+    label: "Subscriptions",
+    icon: CreditCard,
+    exact: false,
+  },
+  {
+    href: "/admin/audit-logs",
+    label: "Audit Logs",
+    icon: FileSearch,
+    exact: false,
+  },
+] as const;
+
+export function formatAdminDate(value: string | null | undefined): string {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium",
+  }).format(parsed);
 }
 
-const ADMIN_NAV_ITEMS: AdminNavItem[] = [
-  {
-    label: "Overview",
-    href: "/admin/dashboard",
-    icon: LayoutDashboard,
-    matchPrefix: "/admin/dashboard",
-  },
-  {
-    label: "Sellers",
-    href: "/admin/sellers",
-    icon: Store,
-    matchPrefix: "/admin/sellers",
-  },
-  {
-    label: "Customers",
-    href: "/admin/customers",
-    icon: Users,
-    matchPrefix: "/admin/customers",
-  },
-  {
-    label: "Products",
-    href: "/admin/products",
-    icon: Package,
-    matchPrefix: "/admin/products",
-  },
-  {
-    label: "Orders",
-    href: "/admin/orders",
-    icon: ShoppingCart,
-    matchPrefix: "/admin/orders",
-  },
-  {
-    label: "Categories",
-    href: "/admin/categories",
-    icon: FolderTree,
-    matchPrefix: "/admin/categories",
-  },
-  {
-    label: "Activity Logs",
-    href: "/admin/activity",
-    icon: Activity,
-    matchPrefix: "/admin/activity",
-  },
-  {
-    label: "Settings",
-    href: "/admin/settings",
-    icon: Settings,
-    matchPrefix: "/admin/settings",
-  },
-];
+export function formatAdminDateTime(value: string | null | undefined): string {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(parsed);
+}
 
-function getBreadcrumbSegments(pathname: string): { label: string; href: string }[] {
-  const segments: { label: string; href: string }[] = [
-    { label: "Admin", href: "/admin/dashboard" },
-  ];
-
-  const matched = ADMIN_NAV_ITEMS.find(
-    (item) =>
-      pathname === item.href || pathname.startsWith(`${item.matchPrefix}/`),
-  );
-
-  if (matched) {
-    segments.push({ label: matched.label, href: matched.href });
-    if (pathname !== matched.href && pathname.startsWith(`${matched.matchPrefix}/`)) {
-      const remainder = pathname.slice(matched.matchPrefix.length + 1);
-      segments.push({
-        label: decodeURIComponent(remainder),
-        href: pathname,
-      });
-    }
+export function StoreStatusBadge({ status }: { status: StoreStatus }) {
+  if (status === "active") {
+    return <Badge variant="eco">Active</Badge>;
   }
-
-  return segments;
+  if (status === "suspended") {
+    return <Badge variant="warm">Suspended</Badge>;
+  }
+  return <Badge variant="neutral">Archived</Badge>;
 }
 
-export function AdminShell({ children }: { children: React.ReactNode }) {
+export function SubscriptionStatusBadge({
+  status,
+}: {
+  status: SubscriptionStatus;
+}) {
+  if (status === "active") {
+    return <Badge variant="eco">Active</Badge>;
+  }
+  if (status === "pending") {
+    return <Badge variant="neutral">Pending</Badge>;
+  }
+  if (status === "past_due") {
+    return <Badge variant="warm">Past due</Badge>;
+  }
+  if (status === "cancelled") {
+    return <Badge variant="warm">Cancelled</Badge>;
+  }
+  return <Badge variant="neutral">Expired</Badge>;
+}
+
+export function PlatformRoleBadge({ role }: { role: PlatformRole }) {
+  if (role === "super_admin") {
+    return <Badge variant="solid">Super Admin</Badge>;
+  }
+  return <Badge variant="neutral">Standard User</Badge>;
+}
+
+interface AdminShellProps {
+  title: string;
+  description: string;
+  breadcrumbs: readonly BreadcrumbItem[];
+  headerActions?: React.ReactNode;
+  children: React.ReactNode;
+}
+
+export function AdminShell({
+  title,
+  description,
+  breadcrumbs,
+  headerActions,
+  children,
+}: AdminShellProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const {
-    platformSettings,
-    globalSearchQuery,
-    setGlobalSearchQuery,
-    products,
-    sellers,
-    crossSellerOrders,
-  } = useAdmin();
-
-  const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
-  const [notificationsOpen, setNotificationsOpen] = React.useState(false);
-  const [profileOpen, setProfileOpen] = React.useState(false);
-  const [logoutNoticeOpen, setLogoutNoticeOpen] = React.useState(false);
+  const { isLoading, isAuthenticated, profile } = useAuth();
 
   React.useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setMobileNavOpen(false);
-        setNotificationsOpen(false);
-        setProfileOpen(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
-
-  const flaggedCount = React.useMemo(
-    () =>
-      products.filter((item) => item.moderationStatus !== "Clear").length,
-    [products],
-  );
-  const pendingSellersCount = React.useMemo(
-    () => sellers.filter((s) => s.status === "Demo Pending").length,
-    [sellers],
-  );
-  const totalAlerts = flaggedCount + pendingSellersCount;
-
-  const breadcrumbs = React.useMemo(
-    () => getBreadcrumbSegments(pathname),
-    [pathname],
-  );
-
-  const isNavActive = (item: AdminNavItem) =>
-    pathname === item.href || pathname.startsWith(`${item.matchPrefix}/`);
-
-  const handleQuickSearchSubmit = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const q = globalSearchQuery.trim();
-    if (!q) return;
-    if (q.toUpperCase().startsWith("SS-")) {
-      router.push("/admin/orders");
-    } else {
-      router.push("/admin/products");
+    if (!isLoading && !isAuthenticated) {
+      const nextTarget = encodeURIComponent(pathname || "/admin");
+      router.replace(`/login?next=${nextTarget}`);
     }
-  };
+  }, [isLoading, isAuthenticated, pathname, router]);
 
-  return (
-    <div className="min-h-[calc(100vh-140px)] bg-zinc-50 text-zinc-950">
-      {/* Unsecured Frontend Demo Warning Strip */}
-      <div className="border-b border-zinc-200 bg-zinc-950 text-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
-            <span>
-              <strong>Frontend Demo Administration:</strong> Interactive UI
-              preview only. Not a secured admin environment; no server
-              authorization is enforced.
-            </span>
+  if (isLoading || (!isAuthenticated && typeof window !== "undefined")) {
+    return (
+      <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+        <div className="h-10 w-56 animate-pulse rounded-xl bg-surface-muted" />
+        <div className="mt-6 grid gap-4 md:grid-cols-4">
+          {[1, 2, 3, 4].map((slot) => (
+            <div
+              key={slot}
+              className="h-28 animate-pulse rounded-3xl border border-linen bg-white"
+            />
+          ))}
+        </div>
+        <div className="mt-6 h-80 animate-pulse rounded-3xl border border-linen bg-white" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return null;
+  }
+
+  if (profile && profile.platformRole !== "super_admin") {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-14 sm:px-6 lg:px-8">
+        <div className="rounded-3xl border border-[#e6cbc4] bg-white p-8 text-center shadow-xs">
+          <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#fdf7f5] text-[#9a3b29]">
+            <Lock className="h-6 w-6" aria-hidden="true" />
+          </span>
+          <h1 className="mt-4 font-display text-2xl font-semibold text-ink">
+            Platform Administrator Access Required
+          </h1>
+          <p className="mx-auto mt-2 max-w-lg text-sm text-ink-secondary">
+            This operations console is restricted to authorized platform
+            administrators (`super_admin`). Store ownership or staff roles do
+            not grant platform-wide administrative access.
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <Link
+              href="/account"
+              className="inline-flex h-10 items-center justify-center rounded-full border border-linen bg-white px-5 text-xs font-semibold text-ink transition-colors hover:bg-surface"
+            >
+              Go to My Account
+            </Link>
+            <Link
+              href="/"
+              className="inline-flex h-10 items-center justify-center rounded-full bg-pine px-5 text-xs font-semibold text-white transition-colors hover:bg-pine-hover"
+            >
+              Return to Storefront
+            </Link>
           </div>
-          <Link
-            href="/"
-            className="font-medium text-zinc-300 underline-offset-2 hover:text-white hover:underline"
-          >
-            Return to Storefront
-          </Link>
         </div>
       </div>
+    );
+  }
 
-      {/* Top Admin Header */}
-      <header className="border-b border-zinc-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen((prev) => !prev)}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-50 text-zinc-900 hover:bg-zinc-100 lg:hidden"
-              aria-label={mobileNavOpen ? "Close admin menu" : "Open admin menu"}
-              aria-expanded={mobileNavOpen}
-            >
-              {mobileNavOpen ? (
-                <X className="h-5 w-5" />
-              ) : (
-                <Menu className="h-5 w-5" />
-              )}
-            </button>
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <Breadcrumbs items={breadcrumbs} />
 
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-zinc-950 text-xs font-bold tracking-tight text-white">
-                SS
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-display text-base font-semibold text-zinc-950">
-                    {platformSettings.platformName} Admin
-                  </span>
-                  <span className="rounded-full border border-zinc-200 bg-zinc-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-700">
-                    Demo
-                  </span>
-                </div>
-                <nav
-                  aria-label="Admin breadcrumb"
-                  className="flex items-center gap-1 text-xs text-zinc-500"
-                >
-                  {breadcrumbs.map((crumb, idx) => (
-                    <React.Fragment key={crumb.href}>
-                      {idx > 0 && <ChevronRight className="h-3 w-3" />}
-                      <Link
-                        href={crumb.href}
-                        className={cn(
-                          "hover:text-zinc-950",
-                          idx === breadcrumbs.length - 1 &&
-                            "font-medium text-zinc-900",
-                        )}
-                      >
-                        {crumb.label}
-                      </Link>
-                    </React.Fragment>
-                  ))}
-                </nav>
-              </div>
-            </div>
+      <div className="flex flex-col gap-4 border-b border-linen pb-6 md:flex-row md:items-end md:justify-between">
+        <div>
+          <div className="inline-flex items-center gap-2 rounded-full border border-[#d1e2d6] bg-surface-sage px-3 py-1 text-[11px] font-semibold tracking-wide text-pine uppercase">
+            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            Platform Operations Console
           </div>
-
-          {/* Search, Notifications & Admin Profile */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <form
-              onSubmit={handleQuickSearchSubmit}
-              className="relative hidden sm:block"
-            >
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-              <input
-                type="search"
-                value={globalSearchQuery}
-                onChange={(e) => setGlobalSearchQuery(e.target.value)}
-                placeholder="Search platform..."
-                aria-label="Search platform admin"
-                className="h-9 w-56 rounded-full border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-950 focus:bg-white focus:outline-none"
-              />
-            </form>
-
-            {/* Demo Notifications */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setNotificationsOpen((prev) => !prev);
-                  setProfileOpen(false);
-                }}
-                className="relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
-                aria-label="Admin demo notifications"
-                aria-expanded={notificationsOpen}
-              >
-                <Bell className="h-4 w-4" />
-                {totalAlerts > 0 && (
-                  <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-zinc-950 px-1 text-[10px] font-semibold text-white">
-                    {totalAlerts}
-                  </span>
-                )}
-              </button>
-
-              {notificationsOpen && (
-                <div className="absolute right-0 z-30 mt-2 w-72 rounded-2xl border border-zinc-200 bg-white p-4 shadow-lg">
-                  <div className="flex items-center justify-between border-b border-zinc-100 pb-2">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                      Demo Alerts
-                    </p>
-                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-600">
-                      Demo Data
-                    </span>
-                  </div>
-                  <div className="mt-3 space-y-2 text-xs">
-                    <div className="rounded-xl bg-zinc-50 p-2.5">
-                      <p className="font-medium text-zinc-900">
-                        {flaggedCount} moderated / flagged product
-                        {flaggedCount === 1 ? "" : "s"}
-                      </p>
-                      <p className="mt-0.5 text-zinc-500">
-                        Review overrides in Products moderation.
-                      </p>
-                    </div>
-                    <div className="rounded-xl bg-zinc-50 p-2.5">
-                      <p className="font-medium text-zinc-900">
-                        {crossSellerOrders.length} total demo orders tracked
-                      </p>
-                      <p className="mt-0.5 text-zinc-500">
-                        {pendingSellersCount} seller
-                        {pendingSellersCount === 1 ? "" : "s"} in Demo Pending
-                        status.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Admin Profile Menu */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setProfileOpen((prev) => !prev);
-                  setNotificationsOpen(false);
-                }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 hover:bg-zinc-50"
-                aria-label="Admin profile menu"
-                aria-expanded={profileOpen}
-              >
-                <UserCircle2 className="h-4 w-4 text-zinc-700" />
-                <span className="hidden sm:inline">Platform Operator</span>
-                <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
-              </button>
-
-              {profileOpen && (
-                <div className="absolute right-0 z-30 mt-2 w-60 rounded-2xl border border-zinc-200 bg-white p-3 shadow-lg">
-                  <div className="border-b border-zinc-100 px-2 pb-2.5">
-                    <p className="text-sm font-semibold text-zinc-950">
-                      Demo Operator
-                    </p>
-                    <p className="truncate text-xs text-zinc-500">
-                      {platformSettings.supportEmail}
-                    </p>
-                  </div>
-                  <div className="mt-2 space-y-1">
-                    <Link
-                      href="/admin/settings"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
-                    >
-                      <Settings className="h-3.5 w-3.5 text-zinc-500" />
-                      Platform Settings
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setProfileOpen(false);
-                        setLogoutNoticeOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-900 hover:bg-zinc-100"
-                    >
-                      <LogOut className="h-3.5 w-3.5 text-zinc-600" />
-                      Demo Sign Out
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+          <h1 className="mt-3 font-display text-3xl font-semibold tracking-tight text-ink">
+            {title}
+          </h1>
+          <p className="mt-1.5 max-w-2xl text-sm text-ink-secondary">
+            {description}
+          </p>
         </div>
-      </header>
-
-      {/* Demo-only Logout Notice */}
-      {logoutNoticeOpen && (
-        <div className="border-b border-zinc-200 bg-zinc-100">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs text-zinc-800 sm:px-6 lg:px-8">
-            <p>
-              <strong>Demo-Only Logout:</strong> Admin authentication and
-              session enforcement are not connected in this frontend preview.
-            </p>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setLogoutNoticeOpen(false)}
-                className="rounded-full border border-zinc-300 bg-white px-3 py-1 font-medium text-zinc-800 hover:bg-zinc-50"
-              >
-                Dismiss
-              </button>
-              <Link
-                href="/"
-                className="rounded-full bg-zinc-950 px-3.5 py-1 font-medium text-white hover:bg-zinc-800"
-              >
-                Exit to Storefront
-              </Link>
-            </div>
+        {headerActions ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {headerActions}
           </div>
-        </div>
-      )}
+        ) : null}
+      </div>
 
-      {/* Mobile Navigation Drawer */}
-      {mobileNavOpen && (
-        <div className="border-b border-zinc-200 bg-white px-4 py-4 lg:hidden">
-          <nav aria-label="Admin mobile navigation" className="space-y-1">
+      <div className="mt-6 grid gap-6 lg:grid-cols-[230px_1fr]">
+        <aside aria-label="Platform Admin navigation">
+          <nav className="flex gap-2 overflow-x-auto pb-2 lg:flex-col lg:overflow-visible lg:pb-0">
             {ADMIN_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
-              const active = isNavActive(item);
+              const isActive = item.exact
+                ? pathname === item.href
+                : pathname === item.href ||
+                  pathname.startsWith(`${item.href}/`);
               return (
                 <Link
                   key={item.href}
                   href={item.href}
-                  onClick={() => setMobileNavOpen(false)}
-                  className={cn(
-                    "flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors",
-                    active
-                      ? "bg-zinc-950 text-white"
-                      : "text-zinc-700 hover:bg-zinc-100",
-                  )}
+                  className={
+                    isActive
+                      ? "inline-flex shrink-0 items-center gap-2.5 rounded-2xl border border-[#c7dbcd] bg-surface-sage px-3.5 py-2.5 text-sm font-semibold text-pine"
+                      : "inline-flex shrink-0 items-center gap-2.5 rounded-2xl border border-transparent px-3.5 py-2.5 text-sm font-medium text-ink-secondary transition-colors hover:border-linen hover:bg-white hover:text-ink"
+                  }
                 >
-                  <Icon className="h-4 w-4" />
-                  {item.label}
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
                 </Link>
               );
             })}
           </nav>
-        </div>
-      )}
 
-      {/* Main Container */}
-      <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:gap-8 lg:px-8 lg:py-8">
-        {/* Desktop Sidebar */}
-        <aside className="hidden w-64 shrink-0 lg:block">
-          <div className="sticky top-24 space-y-5 rounded-3xl border border-zinc-200 bg-white p-4 shadow-xs">
-            <div className="rounded-2xl bg-zinc-50 p-3.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                Platform Console
-              </p>
-              <p className="mt-1 font-display text-base font-semibold text-zinc-950">
-                {platformSettings.platformName}
-              </p>
-              <p className="mt-0.5 text-xs text-zinc-600">
-                {sellers.length} demo stores · {products.length} catalog SKUs
-              </p>
+          <div className="mt-6 hidden rounded-2xl border border-linen bg-surface/70 p-4 lg:block">
+            <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+              <Activity className="h-3.5 w-3.5 text-pine" aria-hidden="true" />
+              Admin Safeguards
             </div>
-
-            <nav aria-label="Admin sidebar navigation" className="space-y-1">
-              {ADMIN_NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = isNavActive(item);
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    className={cn(
-                      "flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors",
-                      active
-                        ? "bg-zinc-950 text-white shadow-xs"
-                        : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950",
-                    )}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </Link>
-                );
-              })}
-            </nav>
-
-            <div className="border-t border-zinc-200 pt-4">
-              <p className="px-2 text-[11px] leading-relaxed text-zinc-500">
-                Frontend demo state is stored locally in this browser. No
-                backend APIs or real permissions are active.
-              </p>
-            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-ink-muted">
+              Every state transition is enforced server-side via{" "}
+              <span className="font-mono text-ink-secondary">@PlatformAdmin</span>{" "}
+              and recorded into immutable <span className="font-mono">audit_logs</span>.
+            </p>
           </div>
         </aside>
 
-        {/* Page Content */}
-        <main id="main-content" className="min-w-0 flex-1">
-          {children}
-        </main>
+        <main className="min-w-0">{children}</main>
       </div>
     </div>
   );

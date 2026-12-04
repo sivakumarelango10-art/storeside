@@ -4,20 +4,25 @@ import * as React from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Search, SlidersHorizontal, X } from "lucide-react";
-import { CATALOG_PRODUCTS } from "@/data/catalog";
-import { POPULAR_SEARCH_TERMS, SEARCH_SCOPES } from "@/data/homepage";
+import { ArrowRight, Loader2, Search, SlidersHorizontal, X } from "lucide-react";
+import { POPULAR_SEARCH_TERMS } from "@/data/homepage";
+import { getApiErrorMessage } from "@/lib/api-client";
 import {
-  buildProductsUrl,
-  DEFAULT_PRODUCT_FILTERS,
-  filterAndSortProducts,
-} from "@/lib/catalog";
+  listStorefrontCategories,
+  listStorefrontProducts,
+} from "@/lib/api/catalog";
+import {
+  flattenCategoriesBySlug,
+  mapStorefrontSummaryToProduct,
+} from "@/lib/catalog-mapper";
+import { buildProductsUrl } from "@/lib/catalog";
 import { formatCurrencyFromCents } from "@/lib/format";
-import type { CategorySlug } from "@/types/catalog";
+import type { CategorySlug, Product } from "@/types/catalog";
+import type { PublicCategorySummary } from "@/types/api";
 import { useStorefront } from "@/components/providers/storefront-provider";
 import { Button } from "@/components/ui/button";
 
-/** Interactive storefront search bar connecting instant previews and catalog route navigation. */
+/** Interactive storefront search bar querying live NestJS storefront APIs. */
 export function SearchInterface() {
   const router = useRouter();
   const {
@@ -28,7 +33,33 @@ export function SearchInterface() {
   } = useStorefront();
 
   const [isOpen, setIsOpen] = React.useState(false);
+  const [categories, setCategories] = React.useState<PublicCategorySummary[]>(
+    []
+  );
+  const [instantMatches, setInstantMatches] = React.useState<Product[]>([]);
+  const [previewTotal, setPreviewTotal] = React.useState(0);
+  const [previewLoading, setPreviewLoading] = React.useState(false);
+  const [previewError, setPreviewError] = React.useState<string | null>(null);
   const containerRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    void listStorefrontCategories({}, controller.signal)
+      .then((tree) => {
+        const flat = flattenCategoriesBySlug(tree);
+        const deduped = new Map<string, PublicCategorySummary>();
+        for (const cat of flat) {
+          if (!deduped.has(cat.slug)) {
+            deduped.set(cat.slug, cat);
+          }
+        }
+        setCategories(Array.from(deduped.values()));
+      })
+      .catch(() => {
+        // Scope selector still works with "All Stores" if categories are unavailable.
+      });
+    return () => controller.abort();
+  }, []);
 
   React.useEffect(() => {
     const handleOutside = (event: MouseEvent) => {
@@ -52,15 +83,49 @@ export function SearchInterface() {
     };
   }, []);
 
-  const instantMatches = React.useMemo(
-    () =>
-      filterAndSortProducts(CATALOG_PRODUCTS, {
-        ...DEFAULT_PRODUCT_FILTERS,
-        query: searchQuery,
-        category: selectedCategory,
-      }),
-    [searchQuery, selectedCategory]
-  );
+  React.useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!isOpen || trimmed.length === 0) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setPreviewLoading(true);
+      setPreviewError(null);
+      void listStorefrontProducts(
+        {
+          q: trimmed,
+          categorySlug: selectedCategory !== "all" ? selectedCategory : undefined,
+          page: 1,
+          limit: 6,
+        },
+        controller.signal
+      )
+        .then(({ items, meta }) => {
+          setInstantMatches(items.map(mapStorefrontSummaryToProduct));
+          setPreviewTotal(meta.total);
+        })
+        .catch((error) => {
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return;
+          }
+          setPreviewError(getApiErrorMessage(error));
+          setInstantMatches([]);
+          setPreviewTotal(0);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setPreviewLoading(false);
+          }
+        });
+    }, 220);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, searchQuery, selectedCategory]);
 
   const navigateToCatalog = (term?: string) => {
     const query = typeof term === "string" ? term : searchQuery;
@@ -112,9 +177,10 @@ export function SearchInterface() {
               }
               className="w-full bg-transparent py-1.5 text-sm font-medium text-ink focus:outline-none sm:w-44 cursor-pointer"
             >
-              {SEARCH_SCOPES.map((scope) => (
-                <option key={scope.value} value={scope.value}>
-                  {scope.label}
+              <option value="all">All Stores</option>
+              {categories.map((cat) => (
+                <option key={cat.slug} value={cat.slug}>
+                  {cat.name}
                 </option>
               ))}
             </select>
@@ -143,7 +209,11 @@ export function SearchInterface() {
             {searchQuery ? (
               <button
                 type="button"
-                onClick={() => setSearchQuery("")}
+                onClick={() => {
+                  setSearchQuery("");
+                  setInstantMatches([]);
+                  setPreviewTotal(0);
+                }}
                 aria-label="Clear search query"
                 className="absolute right-2 inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-muted hover:bg-surface hover:text-ink cursor-pointer"
               >
@@ -180,9 +250,18 @@ export function SearchInterface() {
             className="absolute right-4 left-4 z-30 mt-2 rounded-2xl border border-linen bg-white p-4 shadow-xl sm:right-6 sm:left-6 lg:right-8 lg:left-8"
           >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-              <span>
-                Catalog matches ({instantMatches.length}{" "}
-                {instantMatches.length === 1 ? "item" : "items"})
+              <span className="inline-flex items-center gap-2">
+                {previewLoading ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-pine" aria-hidden="true" />
+                    Searching catalog...
+                  </>
+                ) : (
+                  <>
+                    Catalog matches ({previewTotal}{" "}
+                    {previewTotal === 1 ? "item" : "items"})
+                  </>
+                )}
               </span>
               <div className="flex items-center gap-4">
                 <Link
@@ -205,14 +284,17 @@ export function SearchInterface() {
               </div>
             </div>
 
-            {instantMatches.length === 0 ? (
+            {previewError ? (
+              <div className="rounded-xl border border-[#e6cbc4] bg-[#fdf7f5] px-4 py-4 text-xs font-medium text-[#9a3b29]">
+                {previewError}
+              </div>
+            ) : !previewLoading && instantMatches.length === 0 ? (
               <div className="rounded-xl bg-surface px-4 py-6 text-center">
                 <p className="text-sm font-semibold text-ink">
                   No goods matched &ldquo;{searchQuery}&rdquo;
                 </p>
                 <p className="mt-1 text-xs text-ink-secondary">
-                  Try searching for &ldquo;Stoneware&rdquo;, &ldquo;Matcha&rdquo;,
-                  or browse all products.
+                  Try another keyword or browse all published storefront products.
                 </p>
                 <div className="mt-3 flex justify-center gap-2">
                   <Button
@@ -236,10 +318,10 @@ export function SearchInterface() {
               </div>
             ) : (
               <ul className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                {instantMatches.slice(0, 6).map((item) => (
+                {instantMatches.map((item) => (
                   <li key={item.id}>
                     <Link
-                      href={`/products/${item.slug}`}
+                      href={`/products/${item.slug}${item.storeSlug ? `?store=${encodeURIComponent(item.storeSlug)}` : ""}`}
                       onClick={() => setIsOpen(false)}
                       className="flex w-full items-center gap-3 rounded-xl border border-linen bg-surface/40 p-2.5 text-left transition-colors hover:border-pine hover:bg-surface"
                     >
@@ -259,7 +341,10 @@ export function SearchInterface() {
                         <p className="truncate text-xs text-ink-muted">
                           {item.storeName} ·{" "}
                           <span className="font-mono font-medium text-pine">
-                            {formatCurrencyFromCents(item.priceCents)}
+                            {formatCurrencyFromCents(
+                              item.priceCents,
+                              item.currency ?? "INR"
+                            )}
                           </span>
                         </p>
                       </div>

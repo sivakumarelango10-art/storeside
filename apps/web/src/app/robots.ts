@@ -8,18 +8,18 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: "*",
-        allow: ["/", "/products", "/products/", "/stores", "/store/"],
+        allow: ["/", "/products", "/products/", "/stores/"],
         disallow: [
           "/admin/",
-          "/seller/",
+          "/dashboard",
+          "/dashboard/",
           "/account/",
           "/cart",
           "/checkout",
-          "/order-success",
           "/wishlist",
           "/login",
-          "/signup",
-          "/forgot-password",
+          "/register",
+          "/reset-password",
         ],
       },
     ],

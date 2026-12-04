@@ -24,7 +24,7 @@ export default function RootNotFound() {
           Browse Products
         </Link>
         <Link
-          href="/stores"
+          href="/#sellers"
           className="inline-flex h-10 items-center rounded-full border border-linen bg-white px-5 text-sm font-medium text-ink hover:bg-surface"
         >
           Discover Stores

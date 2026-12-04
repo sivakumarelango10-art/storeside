@@ -22,8 +22,8 @@ export default function GlobalError({
         Something went wrong
       </h1>
       <p className="mt-2 max-w-md text-sm text-ink-secondary">
-        We encountered an unexpected issue while rendering this page. Your
-        saved browser demo data has not been cleared.
+        We encountered an unexpected issue while rendering this page. Please try
+        again or return to the homepage.
       </p>
       <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
         <button

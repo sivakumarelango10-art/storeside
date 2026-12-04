@@ -1,38 +1,45 @@
 "use client";
 
 import * as React from "react";
+import { useAuth } from "@/components/providers/auth-provider";
+import { getApiErrorMessage } from "@/lib/api-client";
 import {
-  DEFAULT_DEMO_ADDRESSES,
-  DEFAULT_DEMO_ORDERS,
-  DEFAULT_DEMO_PROFILE,
-} from "@/data/account";
-import { CATALOG_PRODUCTS } from "@/data/catalog";
+  addServerCartItem,
+  clearServerCart,
+  getServerCart,
+  mergeGuestCart,
+  removeServerCartItem,
+  updateServerCartItem,
+} from "@/lib/api/cart";
+import { majorToCents } from "@/lib/format";
 import type {
-  AddressFormValues,
-  CustomerProfile,
-  DemoOrderRecord,
-  SavedAddress,
-} from "@/types/account";
+  CartItemAvailabilityStatus,
+  CartLineItem,
+  CartStoreGroup,
+  CartWarning,
+  ServerCartResponse,
+} from "@/types/api";
 import type { CategorySlug, Product } from "@/types/catalog";
-import type { DemoOrderConfirmation } from "@/types/checkout";
 
-const CART_STORAGE_KEY = "storeside_cart_v1";
-const WISHLIST_STORAGE_KEY = "storeside_wishlist_v1";
-const DEMO_ORDER_STORAGE_KEY = "storeside_last_demo_order_v1";
-const DEMO_ORDERS_HISTORY_KEY = "storeside_demo_orders_v1";
-const DEMO_PROFILE_STORAGE_KEY = "storeside_demo_profile_v1";
-const DEMO_ADDRESSES_STORAGE_KEY = "storeside_demo_addresses_v1";
+const CART_STORAGE_KEY = "storeside_cart_v2";
+const WISHLIST_STORAGE_KEY = "storeside_wishlist_v2";
+const FALLBACK_CART_IMAGE = "/images/product-ceramic.jpg";
 
 export interface CartItem {
+  cartItemId?: string;
   product: Product;
   quantity: number;
+  availabilityStatus?: CartItemAvailabilityStatus;
+  blockingReason?: string | null;
+  isAvailable?: boolean;
+  maxQuantity?: number;
 }
 
 /** Backward-compatible alias used by Phase 1 components. */
 export type PreviewBagItem = CartItem;
 
 interface StoredCartEntry {
-  productId: string;
+  product: Product;
   quantity: number;
 }
 
@@ -46,25 +53,23 @@ interface StorefrontContextValue {
   wishlistProducts: Product[];
   wishlistCount: number;
   isWishlisted: (productId: string) => boolean;
-  toggleWishlist: (productId: string) => void;
+  toggleWishlist: (productOrId: Product | string) => void;
   clearWishlist: () => void;
   bagItems: CartItem[];
+  serverCart: ServerCartResponse | null;
+  cartStores: CartStoreGroup[];
+  cartLoading: boolean;
+  cartError: string | null;
+  cartWarnings: CartWarning[];
+  hasBlockingCartIssues: boolean;
   totalBagCount: number;
   bagSubtotalCents: number;
+  bagCurrency: string;
   addToBag: (product: Product, quantity?: number) => void;
-  updateBagQuantity: (productId: string, quantity: number) => void;
-  removeFromBag: (productId: string) => void;
-  clearBag: () => void;
-  lastDemoOrder: DemoOrderConfirmation | null;
-  orderHistory: DemoOrderRecord[];
-  placeDemoOrder: (order: DemoOrderConfirmation) => void;
-  customerProfile: CustomerProfile;
-  updateCustomerProfile: (profile: CustomerProfile) => void;
-  savedAddresses: SavedAddress[];
-  addSavedAddress: (address: AddressFormValues) => void;
-  updateSavedAddress: (address: SavedAddress) => void;
-  deleteSavedAddress: (addressId: string) => void;
-  setDefaultAddress: (addressId: string) => void;
+  updateBagQuantity: (itemKey: string, quantity: number) => void;
+  removeFromBag: (itemKey: string) => void;
+  clearBag: (storeId?: string) => void;
+  refreshCart: () => Promise<void>;
   isBagOpen: boolean;
   setIsBagOpen: (open: boolean) => void;
   statusMessage: string | null;
@@ -75,9 +80,26 @@ const StorefrontContext = React.createContext<StorefrontContextValue | null>(
 );
 
 const EMPTY_CART: CartItem[] = [];
-const EMPTY_WISHLIST: string[] = [];
-const DEFAULT_ORDERS_ARRAY: DemoOrderRecord[] = [...DEFAULT_DEMO_ORDERS];
-const DEFAULT_ADDRESSES_ARRAY: SavedAddress[] = [...DEFAULT_DEMO_ADDRESSES];
+const EMPTY_WISHLIST: Product[] = [];
+
+export function getCartItemKey(
+  product: Pick<Product, "id" | "variantId">
+): string {
+  return product.variantId ? `${product.id}:${product.variantId}` : product.id;
+}
+
+function isValidStoredProduct(value: unknown): value is Product {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Partial<Product>;
+  return (
+    typeof candidate.id === "string" &&
+    typeof candidate.slug === "string" &&
+    typeof candidate.name === "string" &&
+    typeof candidate.priceCents === "number" &&
+    typeof candidate.stockCount === "number" &&
+    typeof candidate.imageSrc === "string"
+  );
+}
 
 function parseStoredCart(raw: string | null): CartItem[] {
   if (!raw) return EMPTY_CART;
@@ -89,17 +111,21 @@ function parseStoredCart(raw: string | null): CartItem[] {
       if (
         typeof entry === "object" &&
         entry !== null &&
-        "productId" in entry &&
+        "product" in entry &&
         "quantity" in entry &&
-        typeof (entry as StoredCartEntry).productId === "string" &&
+        isValidStoredProduct((entry as StoredCartEntry).product) &&
         typeof (entry as StoredCartEntry).quantity === "number"
       ) {
-        const { productId, quantity } = entry as StoredCartEntry;
-        const product = CATALOG_PRODUCTS.find((p) => p.id === productId);
-        if (product && product.stockCount > 0 && quantity > 0) {
+        const { product, quantity } = entry as StoredCartEntry;
+        if (product.stockCount > 0 && quantity > 0) {
           items.push({
             product,
             quantity: Math.min(Math.trunc(quantity), product.stockCount),
+            availabilityStatus:
+              product.stockCount <= 5 ? "low_stock" : "in_stock",
+            blockingReason: null,
+            isAvailable: true,
+            maxQuantity: product.stockCount,
           });
         }
       }
@@ -110,117 +136,21 @@ function parseStoredCart(raw: string | null): CartItem[] {
   }
 }
 
-function parseStoredWishlist(raw: string | null): string[] {
+function parseStoredWishlist(raw: string | null): Product[] {
   if (!raw) return EMPTY_WISHLIST;
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return EMPTY_WISHLIST;
-    const validIds = new Set(CATALOG_PRODUCTS.map((p) => p.id));
-    return parsed.filter(
-      (id): id is string => typeof id === "string" && validIds.has(id)
-    );
+    return parsed.filter(isValidStoredProduct);
   } catch {
     return EMPTY_WISHLIST;
-  }
-}
-
-function parseStoredDemoOrder(raw: string | null): DemoOrderConfirmation | null {
-  if (!raw) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "orderReference" in parsed &&
-      "isDemoOrder" in parsed &&
-      (parsed as DemoOrderConfirmation).isDemoOrder === true &&
-      Array.isArray((parsed as DemoOrderConfirmation).items)
-    ) {
-      return parsed as DemoOrderConfirmation;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function parseStoredOrderHistory(raw: string | null): DemoOrderRecord[] {
-  if (!raw) return DEFAULT_ORDERS_ARRAY;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return DEFAULT_ORDERS_ARRAY;
-    return parsed.filter(
-      (entry): entry is DemoOrderRecord =>
-        typeof entry === "object" &&
-        entry !== null &&
-        "orderReference" in entry &&
-        "isDemoOrder" in entry &&
-        (entry as DemoOrderRecord).isDemoOrder === true &&
-        Array.isArray((entry as DemoOrderRecord).items)
-    );
-  } catch {
-    return DEFAULT_ORDERS_ARRAY;
-  }
-}
-
-function parseStoredProfile(raw: string | null): CustomerProfile {
-  if (!raw) return DEFAULT_DEMO_PROFILE;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "fullName" in parsed &&
-      "email" in parsed &&
-      "mobileNumber" in parsed
-    ) {
-      const p = parsed as CustomerProfile;
-      return {
-        fullName: String(p.fullName),
-        email: String(p.email),
-        mobileNumber: String(p.mobileNumber),
-        preferredFulfillmentNote:
-          typeof p.preferredFulfillmentNote === "string"
-            ? p.preferredFulfillmentNote
-            : "",
-      };
-    }
-    return DEFAULT_DEMO_PROFILE;
-  } catch {
-    return DEFAULT_DEMO_PROFILE;
-  }
-}
-
-function parseStoredAddresses(raw: string | null): SavedAddress[] {
-  if (!raw) return DEFAULT_ADDRESSES_ARRAY;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return DEFAULT_ADDRESSES_ARRAY;
-    return parsed.filter(
-      (entry): entry is SavedAddress =>
-        typeof entry === "object" &&
-        entry !== null &&
-        "id" in entry &&
-        "label" in entry &&
-        "pinCode" in entry
-    );
-  } catch {
-    return DEFAULT_ADDRESSES_ARRAY;
   }
 }
 
 let cachedCartRaw: string | null | undefined;
 let cachedCartSnapshot: CartItem[] = EMPTY_CART;
 let cachedWishlistRaw: string | null | undefined;
-let cachedWishlistSnapshot: string[] = EMPTY_WISHLIST;
-let cachedOrderRaw: string | null | undefined;
-let cachedOrderSnapshot: DemoOrderConfirmation | null = null;
-let cachedHistoryRaw: string | null | undefined;
-let cachedHistorySnapshot: DemoOrderRecord[] = DEFAULT_ORDERS_ARRAY;
-let cachedProfileRaw: string | null | undefined;
-let cachedProfileSnapshot: CustomerProfile = DEFAULT_DEMO_PROFILE;
-let cachedAddressesRaw: string | null | undefined;
-let cachedAddressesSnapshot: SavedAddress[] = DEFAULT_ADDRESSES_ARRAY;
+let cachedWishlistSnapshot: Product[] = EMPTY_WISHLIST;
 
 const storeListeners = new Set<() => void>();
 
@@ -233,20 +163,9 @@ function emitStoreChange() {
 function subscribeExternalStore(listener: () => void): () => void {
   storeListeners.add(listener);
   const handleStorage = (event: StorageEvent) => {
-    if (
-      event.key === CART_STORAGE_KEY ||
-      event.key === WISHLIST_STORAGE_KEY ||
-      event.key === DEMO_ORDER_STORAGE_KEY ||
-      event.key === DEMO_ORDERS_HISTORY_KEY ||
-      event.key === DEMO_PROFILE_STORAGE_KEY ||
-      event.key === DEMO_ADDRESSES_STORAGE_KEY
-    ) {
+    if (event.key === CART_STORAGE_KEY || event.key === WISHLIST_STORAGE_KEY) {
       cachedCartRaw = undefined;
       cachedWishlistRaw = undefined;
-      cachedOrderRaw = undefined;
-      cachedHistoryRaw = undefined;
-      cachedProfileRaw = undefined;
-      cachedAddressesRaw = undefined;
       emitStoreChange();
     }
   };
@@ -270,7 +189,7 @@ function getCartServerSnapshot(): CartItem[] {
   return EMPTY_CART;
 }
 
-function getWishlistSnapshot(): string[] {
+function getWishlistSnapshot(): Product[] {
   const raw = window.localStorage.getItem(WISHLIST_STORAGE_KEY);
   if (raw !== cachedWishlistRaw) {
     cachedWishlistRaw = raw;
@@ -279,65 +198,13 @@ function getWishlistSnapshot(): string[] {
   return cachedWishlistSnapshot;
 }
 
-function getWishlistServerSnapshot(): string[] {
+function getWishlistServerSnapshot(): Product[] {
   return EMPTY_WISHLIST;
-}
-
-function getDemoOrderSnapshot(): DemoOrderConfirmation | null {
-  const raw = window.localStorage.getItem(DEMO_ORDER_STORAGE_KEY);
-  if (raw !== cachedOrderRaw) {
-    cachedOrderRaw = raw;
-    cachedOrderSnapshot = parseStoredDemoOrder(raw);
-  }
-  return cachedOrderSnapshot;
-}
-
-function getDemoOrderServerSnapshot(): DemoOrderConfirmation | null {
-  return null;
-}
-
-function getOrderHistorySnapshot(): DemoOrderRecord[] {
-  const raw = window.localStorage.getItem(DEMO_ORDERS_HISTORY_KEY);
-  if (raw !== cachedHistoryRaw) {
-    cachedHistoryRaw = raw;
-    cachedHistorySnapshot = parseStoredOrderHistory(raw);
-  }
-  return cachedHistorySnapshot;
-}
-
-function getOrderHistoryServerSnapshot(): DemoOrderRecord[] {
-  return DEFAULT_ORDERS_ARRAY;
-}
-
-function getProfileSnapshot(): CustomerProfile {
-  const raw = window.localStorage.getItem(DEMO_PROFILE_STORAGE_KEY);
-  if (raw !== cachedProfileRaw) {
-    cachedProfileRaw = raw;
-    cachedProfileSnapshot = parseStoredProfile(raw);
-  }
-  return cachedProfileSnapshot;
-}
-
-function getProfileServerSnapshot(): CustomerProfile {
-  return DEFAULT_DEMO_PROFILE;
-}
-
-function getAddressesSnapshot(): SavedAddress[] {
-  const raw = window.localStorage.getItem(DEMO_ADDRESSES_STORAGE_KEY);
-  if (raw !== cachedAddressesRaw) {
-    cachedAddressesRaw = raw;
-    cachedAddressesSnapshot = parseStoredAddresses(raw);
-  }
-  return cachedAddressesSnapshot;
-}
-
-function getAddressesServerSnapshot(): SavedAddress[] {
-  return DEFAULT_ADDRESSES_ARRAY;
 }
 
 function writeCartStorage(items: CartItem[]) {
   const serialized: StoredCartEntry[] = items.map((item) => ({
-    productId: item.product.id,
+    product: item.product,
     quantity: item.quantity,
   }));
   const raw = JSON.stringify(serialized);
@@ -347,47 +214,11 @@ function writeCartStorage(items: CartItem[]) {
   emitStoreChange();
 }
 
-function writeWishlistStorage(ids: string[]) {
-  const raw = JSON.stringify(ids);
+function writeWishlistStorage(products: Product[]) {
+  const raw = JSON.stringify(products);
   cachedWishlistRaw = raw;
-  cachedWishlistSnapshot = ids;
+  cachedWishlistSnapshot = products;
   window.localStorage.setItem(WISHLIST_STORAGE_KEY, raw);
-  emitStoreChange();
-}
-
-function writeDemoOrderStorage(order: DemoOrderConfirmation) {
-  const raw = JSON.stringify(order);
-  cachedOrderRaw = raw;
-  cachedOrderSnapshot = order;
-  window.localStorage.setItem(DEMO_ORDER_STORAGE_KEY, raw);
-
-  const history = getOrderHistorySnapshot();
-  const nextRecord: DemoOrderRecord = { ...order, status: "Demo Confirmed" };
-  const nextHistory = [
-    nextRecord,
-    ...history.filter((entry) => entry.orderReference !== order.orderReference),
-  ];
-  const historyRaw = JSON.stringify(nextHistory);
-  cachedHistoryRaw = historyRaw;
-  cachedHistorySnapshot = nextHistory;
-  window.localStorage.setItem(DEMO_ORDERS_HISTORY_KEY, historyRaw);
-
-  emitStoreChange();
-}
-
-function writeProfileStorage(profile: CustomerProfile) {
-  const raw = JSON.stringify(profile);
-  cachedProfileRaw = raw;
-  cachedProfileSnapshot = profile;
-  window.localStorage.setItem(DEMO_PROFILE_STORAGE_KEY, raw);
-  emitStoreChange();
-}
-
-function writeAddressesStorage(addresses: SavedAddress[]) {
-  const raw = JSON.stringify(addresses);
-  cachedAddressesRaw = raw;
-  cachedAddressesSnapshot = addresses;
-  window.localStorage.setItem(DEMO_ADDRESSES_STORAGE_KEY, raw);
   emitStoreChange();
 }
 
@@ -395,57 +226,106 @@ function subscribeHydration(): () => void {
   return () => {};
 }
 
+function mapServerLineItemToCartItem(line: CartLineItem): CartItem {
+  const priceCents = majorToCents(line.unitPrice);
+  const compareAtCents =
+    line.compareAtPrice !== null && line.compareAtPrice !== undefined
+      ? majorToCents(line.compareAtPrice)
+      : undefined;
+  const stockCount = !line.isAvailable
+    ? 0
+    : line.availableStock === null
+      ? 99
+      : Math.max(0, line.availableStock);
+
+  const product: Product = {
+    id: line.productId,
+    slug: line.productSlug,
+    name: line.productTitle,
+    category: "all",
+    categoryLabel: line.variantTitle,
+    storeId: line.storeId,
+    storeSlug: line.storeSlug,
+    storeName: line.storeName,
+    storeHandle: `@${line.storeSlug}`,
+    storeLocation: "Independent Storefront",
+    storeEcoPledge: "Direct StoreSide fulfillment",
+    priceCents,
+    compareAtCents,
+    currency: line.currency,
+    rating: "Verified",
+    reviewCount: 0,
+    popularityScore: 0,
+    createdAt: "",
+    ecoBadge: "StoreSide Verified",
+    materialNote: line.sku,
+    shortDescription: `${line.productTitle} (${line.variantTitle})`,
+    description: `${line.productTitle} — ${line.variantTitle}`,
+    sustainabilityHighlights: [],
+    specs: [],
+    stockCount,
+    inStock: line.inStock,
+    availableStock: line.availableStock,
+    defaultVariantId: line.variantId,
+    variantId: line.variantId,
+    variantTitle: line.variantTitle,
+    sku: line.sku,
+    imageSrc: line.imageUrl ?? FALLBACK_CART_IMAGE,
+    imageAlt: line.imageAlt ?? line.productTitle,
+    gallery: [
+      {
+        src: line.imageUrl ?? FALLBACK_CART_IMAGE,
+        alt: line.imageAlt ?? line.productTitle,
+      },
+    ],
+  };
+
+  return {
+    cartItemId: line.id,
+    product,
+    quantity: line.quantity,
+    availabilityStatus: line.availabilityStatus,
+    blockingReason: line.blockingReason,
+    isAvailable: line.isAvailable,
+    maxQuantity: line.maxQuantity,
+  };
+}
+
 /**
- * Global client-side state provider for cart, wishlist, storefront filters,
- * demo order history, and demo customer profile/addresses.
- * Uses React useSyncExternalStore over localStorage for hydration-safe persistence.
+ * Global state provider for cart (server-persisted for signed-in users, guest localStorage
+ * with automatic merge on login), wishlist, and storefront filters.
  */
 export function StorefrontProvider({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const { isAuthenticated, profile, getAccessToken } = useAuth();
+
   const isHydrated = React.useSyncExternalStore(
     subscribeHydration,
     () => true,
     () => false
   );
 
-  const bagItems = React.useSyncExternalStore(
+  const guestBagItems = React.useSyncExternalStore(
     subscribeExternalStore,
     getCartSnapshot,
     getCartServerSnapshot
   );
 
-  const wishlistIds = React.useSyncExternalStore(
+  const wishlistProducts = React.useSyncExternalStore(
     subscribeExternalStore,
     getWishlistSnapshot,
     getWishlistServerSnapshot
   );
 
-  const lastDemoOrder = React.useSyncExternalStore(
-    subscribeExternalStore,
-    getDemoOrderSnapshot,
-    getDemoOrderServerSnapshot
+  const [serverCart, setServerCart] = React.useState<ServerCartResponse | null>(
+    null
   );
-
-  const orderHistory = React.useSyncExternalStore(
-    subscribeExternalStore,
-    getOrderHistorySnapshot,
-    getOrderHistoryServerSnapshot
-  );
-
-  const customerProfile = React.useSyncExternalStore(
-    subscribeExternalStore,
-    getProfileSnapshot,
-    getProfileServerSnapshot
-  );
-
-  const savedAddresses = React.useSyncExternalStore(
-    subscribeExternalStore,
-    getAddressesSnapshot,
-    getAddressesServerSnapshot
-  );
+  const [cartLoading, setCartLoading] = React.useState(false);
+  const [cartError, setCartError] = React.useState<string | null>(null);
+  const [cartWarnings, setCartWarnings] = React.useState<CartWarning[]>([]);
 
   const [selectedCategory, setSelectedCategory] =
     React.useState<CategorySlug>("all");
@@ -453,6 +333,7 @@ export function StorefrontProvider({
   const [isBagOpen, setIsBagOpen] = React.useState(false);
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
 
+  const mergedForUserRef = React.useRef<string | null>(null);
   const announceTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
@@ -464,7 +345,7 @@ export function StorefrontProvider({
     }
     announceTimerRef.current = setTimeout(() => {
       setStatusMessage(null);
-    }, 3200);
+    }, 3500);
   }, []);
 
   React.useEffect(() => {
@@ -475,25 +356,203 @@ export function StorefrontProvider({
     };
   }, []);
 
+  const refreshCart = React.useCallback(async () => {
+    if (!isAuthenticated) {
+      setServerCart(null);
+      setCartError(null);
+      setCartWarnings([]);
+      return;
+    }
+
+    const token = await getAccessToken();
+    if (!token) return;
+
+    setCartLoading(true);
+    setCartError(null);
+    try {
+      const next = await getServerCart(token);
+      setServerCart(next);
+      if (next.warnings.length > 0) {
+        setCartWarnings(next.warnings);
+      }
+    } catch (error) {
+      setCartError(getApiErrorMessage(error));
+    } finally {
+      setCartLoading(false);
+    }
+  }, [getAccessToken, isAuthenticated]);
+
+  React.useEffect(() => {
+    if (!isHydrated) return;
+
+    if (!isAuthenticated || !profile?.id) {
+      mergedForUserRef.current = null;
+      void Promise.resolve().then(() => {
+        setServerCart(null);
+        setCartError(null);
+        setCartWarnings([]);
+        setCartLoading(false);
+      });
+      return;
+    }
+
+    const userId = profile.id;
+    let active = true;
+    const controller = new AbortController();
+
+    void Promise.resolve().then(async () => {
+      if (!active) return;
+      const token = await getAccessToken();
+      if (!active || !token) return;
+
+      setCartLoading(true);
+      setCartError(null);
+
+      try {
+        const localGuest = getCartSnapshot();
+        const mergeCandidates = localGuest
+          .filter((item) => Boolean(item.product.variantId ?? item.product.defaultVariantId))
+          .map((item) => ({
+            variantId: (item.product.variantId ?? item.product.defaultVariantId)!,
+            quantity: item.quantity,
+            expectedUnitPrice: item.product.priceCents / 100,
+          }));
+
+        let nextCart: ServerCartResponse;
+        if (mergeCandidates.length > 0 && mergedForUserRef.current !== userId) {
+          nextCart = await mergeGuestCart(token, mergeCandidates);
+          writeCartStorage(EMPTY_CART);
+          mergedForUserRef.current = userId;
+          setCartWarnings(nextCart.warnings);
+        } else {
+          mergedForUserRef.current = userId;
+          nextCart = await getServerCart(token, controller.signal);
+          if (localGuest.length > 0 && mergeCandidates.length === 0) {
+            writeCartStorage(EMPTY_CART);
+          }
+        }
+
+        if (!active) return;
+        setServerCart(nextCart);
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") {
+          return;
+        }
+        if (active) {
+          setCartError(getApiErrorMessage(error));
+        }
+      } finally {
+        if (active) {
+          setCartLoading(false);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [isHydrated, isAuthenticated, profile?.id, getAccessToken]);
+
+  const bagItems = React.useMemo<CartItem[]>(() => {
+    if (isAuthenticated && serverCart) {
+      return serverCart.items.map(mapServerLineItemToCartItem);
+    }
+    return guestBagItems;
+  }, [isAuthenticated, serverCart, guestBagItems]);
+
+  const cartStores = React.useMemo<CartStoreGroup[]>(() => {
+    if (isAuthenticated && serverCart) {
+      return serverCart.stores;
+    }
+
+    const groups = new Map<string, CartStoreGroup>();
+    for (const item of guestBagItems) {
+      const sId = item.product.storeId ?? item.product.storeSlug ?? "store";
+      const sName = item.product.storeName;
+      const sSlug = item.product.storeSlug ?? "store";
+      const currency = item.product.currency ?? "INR";
+      const unitPrice = item.product.priceCents / 100;
+      const lineTotal = Math.round(unitPrice * item.quantity * 100) / 100;
+
+      const mappedLine: CartLineItem = {
+        id: getCartItemKey(item.product),
+        cartId: sId,
+        storeId: sId,
+        storeName: sName,
+        storeSlug: sSlug,
+        productId: item.product.id,
+        productTitle: item.product.name,
+        productSlug: item.product.slug,
+        variantId: item.product.variantId ?? item.product.defaultVariantId ?? item.product.id,
+        variantTitle: item.product.variantTitle ?? "Standard",
+        sku: item.product.sku ?? "",
+        imageUrl: item.product.imageSrc,
+        imageAlt: item.product.imageAlt,
+        quantity: item.quantity,
+        unitPrice,
+        compareAtPrice: item.product.compareAtCents
+          ? item.product.compareAtCents / 100
+          : null,
+        lineTotal,
+        currency,
+        inStock: item.product.stockCount > 0,
+        availableStock: item.product.availableStock ?? item.product.stockCount,
+        maxQuantity: item.product.stockCount,
+        isAvailable: item.product.stockCount > 0,
+        availabilityStatus: item.product.stockCount <= 5 ? "low_stock" : "in_stock",
+        blockingReason: null,
+      };
+
+      const existing = groups.get(sId);
+      if (existing) {
+        existing.items.push(mappedLine);
+        existing.itemCount += item.quantity;
+        existing.subtotal = Math.round((existing.subtotal + lineTotal) * 100) / 100;
+      } else {
+        groups.set(sId, {
+          cartId: sId,
+          storeId: sId,
+          storeName: sName,
+          storeSlug: sSlug,
+          currency,
+          itemCount: item.quantity,
+          subtotal: lineTotal,
+          items: [mappedLine],
+        });
+      }
+    }
+    return Array.from(groups.values());
+  }, [isAuthenticated, serverCart, guestBagItems]);
+
+  const wishlistIds = React.useMemo(
+    () => wishlistProducts.map((p) => p.id),
+    [wishlistProducts]
+  );
+
   const isWishlisted = React.useCallback(
     (productId: string) => wishlistIds.includes(productId),
     [wishlistIds]
   );
 
   const toggleWishlist = React.useCallback(
-    (productId: string) => {
-      const product = CATALOG_PRODUCTS.find((item) => item.id === productId);
+    (productOrId: Product | string) => {
+      const targetId =
+        typeof productOrId === "string" ? productOrId : productOrId.id;
       const current = getWishlistSnapshot();
-      const exists = current.includes(productId);
-      const next = exists
-        ? current.filter((id) => id !== productId)
-        : [...current, productId];
-      writeWishlistStorage(next);
-      announce(
-        exists
-          ? `Removed "${product?.name ?? "item"}" from wishlist.`
-          : `Saved "${product?.name ?? "item"}" to wishlist.`
-      );
+      const existing = current.find((item) => item.id === targetId);
+      if (existing) {
+        writeWishlistStorage(current.filter((item) => item.id !== targetId));
+        announce(`Removed "${existing.name}" from wishlist.`);
+        return;
+      }
+
+      if (typeof productOrId === "string") {
+        return;
+      }
+
+      writeWishlistStorage([...current, productOrId]);
+      announce(`Saved "${productOrId.name}" to wishlist.`);
     },
     [announce]
   );
@@ -511,8 +570,40 @@ export function StorefrontProvider({
       }
 
       const safeQuantity = Math.max(1, Math.trunc(quantity));
+      const targetVariantId = product.variantId ?? product.defaultVariantId;
+
+      if (isAuthenticated && targetVariantId) {
+        void (async () => {
+          const token = await getAccessToken();
+          if (!token) return;
+          setCartError(null);
+          try {
+            const next = await addServerCartItem(
+              token,
+              targetVariantId,
+              safeQuantity
+            );
+            setServerCart(next);
+            announce(`Added ${safeQuantity} × "${product.name}" to your cart.`);
+          } catch (error) {
+            const msg = getApiErrorMessage(error);
+            setCartError(msg);
+            announce(msg);
+          }
+        })();
+        return;
+      }
+
+      if (isAuthenticated && !targetVariantId) {
+        announce(`"${product.name}" does not have a selectable variant.`);
+        return;
+      }
+
+      const targetKey = getCartItemKey(product);
       const current = getCartSnapshot();
-      const existing = current.find((item) => item.product.id === product.id);
+      const existing = current.find(
+        (item) => getCartItemKey(item.product) === targetKey
+      );
       let hitLimit = false;
       let next: CartItem[];
 
@@ -523,8 +614,8 @@ export function StorefrontProvider({
         );
         hitLimit = nextQuantity === existing.quantity;
         next = current.map((item) =>
-          item.product.id === product.id
-            ? { ...item, quantity: nextQuantity }
+          getCartItemKey(item.product) === targetKey
+            ? { ...item, product, quantity: nextQuantity }
             : item
         );
       } else {
@@ -541,24 +632,57 @@ export function StorefrontProvider({
           : `Added ${safeQuantity} × "${product.name}" to your cart.`
       );
     },
-    [announce]
+    [announce, getAccessToken, isAuthenticated]
   );
 
   const updateBagQuantity = React.useCallback(
-    (productId: string, quantity: number) => {
+    (itemKeyOrId: string, quantity: number) => {
       const safeQuantity = Math.trunc(quantity);
+
+      if (isAuthenticated && serverCart) {
+        const target = bagItems.find(
+          (item) =>
+            item.cartItemId === itemKeyOrId ||
+            getCartItemKey(item.product) === itemKeyOrId ||
+            item.product.id === itemKeyOrId
+        );
+        if (!target?.cartItemId) return;
+
+        void (async () => {
+          const token = await getAccessToken();
+          if (!token) return;
+          setCartError(null);
+          try {
+            const next =
+              safeQuantity <= 0
+                ? await removeServerCartItem(token, target.cartItemId!)
+                : await updateServerCartItem(token, target.cartItemId!, safeQuantity);
+            setServerCart(next);
+            if (safeQuantity <= 0) {
+              announce("Removed item from your cart.");
+            }
+          } catch (error) {
+            const msg = getApiErrorMessage(error);
+            setCartError(msg);
+            announce(msg);
+          }
+        })();
+        return;
+      }
+
       const current = getCartSnapshot();
+      const matchesItem = (item: CartItem) =>
+        getCartItemKey(item.product) === itemKeyOrId ||
+        item.product.id === itemKeyOrId;
 
       if (safeQuantity <= 0) {
-        writeCartStorage(
-          current.filter((item) => item.product.id !== productId)
-        );
+        writeCartStorage(current.filter((item) => !matchesItem(item)));
         announce("Removed item from your cart.");
         return;
       }
 
       const next = current.map((item) => {
-        if (item.product.id !== productId) return item;
+        if (!matchesItem(item)) return item;
         return {
           ...item,
           quantity: Math.min(safeQuantity, item.product.stockCount),
@@ -566,144 +690,112 @@ export function StorefrontProvider({
       });
       writeCartStorage(next);
     },
-    [announce]
+    [announce, bagItems, getAccessToken, isAuthenticated, serverCart]
   );
 
   const removeFromBag = React.useCallback(
-    (productId: string) => {
+    (itemKeyOrId: string) => {
+      if (isAuthenticated && serverCart) {
+        const target = bagItems.find(
+          (item) =>
+            item.cartItemId === itemKeyOrId ||
+            getCartItemKey(item.product) === itemKeyOrId ||
+            item.product.id === itemKeyOrId
+        );
+        if (!target?.cartItemId) return;
+
+        void (async () => {
+          const token = await getAccessToken();
+          if (!token) return;
+          setCartError(null);
+          try {
+            const next = await removeServerCartItem(token, target.cartItemId!);
+            setServerCart(next);
+            announce("Removed item from your cart.");
+          } catch (error) {
+            const msg = getApiErrorMessage(error);
+            setCartError(msg);
+            announce(msg);
+          }
+        })();
+        return;
+      }
+
       const current = getCartSnapshot();
-      writeCartStorage(current.filter((item) => item.product.id !== productId));
+      writeCartStorage(
+        current.filter(
+          (item) =>
+            getCartItemKey(item.product) !== itemKeyOrId &&
+            item.product.id !== itemKeyOrId
+        )
+      );
       announce("Removed item from your cart.");
     },
-    [announce]
+    [announce, bagItems, getAccessToken, isAuthenticated, serverCart]
   );
 
-  const clearBag = React.useCallback(() => {
-    writeCartStorage(EMPTY_CART);
-    announce("Cleared your shopping cart.");
-  }, [announce]);
-
-  const placeDemoOrder = React.useCallback(
-    (order: DemoOrderConfirmation) => {
-      writeDemoOrderStorage(order);
-      writeCartStorage(EMPTY_CART);
-      setIsBagOpen(false);
-      announce(`Demo order ${order.orderReference} created.`);
-    },
-    [announce]
-  );
-
-  const updateCustomerProfile = React.useCallback(
-    (profile: CustomerProfile) => {
-      writeProfileStorage({
-        fullName: profile.fullName.trim(),
-        email: profile.email.trim(),
-        mobileNumber: profile.mobileNumber.trim(),
-        preferredFulfillmentNote: profile.preferredFulfillmentNote.trim(),
-      });
-      announce("Updated demo profile details.");
-    },
-    [announce]
-  );
-
-  const addSavedAddress = React.useCallback(
-    (address: AddressFormValues) => {
-      const current = getAddressesSnapshot();
-      const id = `addr-${Date.now().toString(36)}-${Math.floor(100 + Math.random() * 900)}`;
-      const makeDefault = address.isDefault || current.length === 0;
-      const baseList = makeDefault
-        ? current.map((item) => ({ ...item, isDefault: false }))
-        : current;
-      const next: SavedAddress[] = [
-        ...baseList,
-        {
-          id,
-          label: address.label.trim(),
-          houseDetails: address.houseDetails.trim(),
-          street: address.street.trim(),
-          city: address.city.trim(),
-          state: address.state.trim(),
-          pinCode: address.pinCode.trim(),
-          landmark: address.landmark.trim(),
-          isDefault: makeDefault,
-        },
-      ];
-      writeAddressesStorage(next);
-      announce(`Added "${address.label.trim()}" to saved addresses.`);
-    },
-    [announce]
-  );
-
-  const updateSavedAddress = React.useCallback(
-    (updated: SavedAddress) => {
-      const current = getAddressesSnapshot();
-      const next = current.map((item) => {
-        if (item.id === updated.id) {
-          return {
-            ...updated,
-            label: updated.label.trim(),
-            houseDetails: updated.houseDetails.trim(),
-            street: updated.street.trim(),
-            city: updated.city.trim(),
-            state: updated.state.trim(),
-            pinCode: updated.pinCode.trim(),
-            landmark: updated.landmark.trim(),
-          };
-        }
-        return updated.isDefault ? { ...item, isDefault: false } : item;
-      });
-      writeAddressesStorage(next);
-      announce(`Updated "${updated.label.trim()}" address.`);
-    },
-    [announce]
-  );
-
-  const deleteSavedAddress = React.useCallback(
-    (addressId: string) => {
-      const current = getAddressesSnapshot();
-      const remaining = current.filter((item) => item.id !== addressId);
-      if (remaining.length > 0 && !remaining.some((item) => item.isDefault)) {
-        remaining[0] = { ...remaining[0], isDefault: true };
+  const clearBag = React.useCallback(
+    (storeId?: string) => {
+      if (isAuthenticated && serverCart) {
+        void (async () => {
+          const token = await getAccessToken();
+          if (!token) return;
+          setCartError(null);
+          try {
+            const next = await clearServerCart(token, storeId);
+            setServerCart(next);
+            announce("Cleared your shopping cart.");
+          } catch (error) {
+            const msg = getApiErrorMessage(error);
+            setCartError(msg);
+            announce(msg);
+          }
+        })();
+        return;
       }
-      writeAddressesStorage(remaining);
-      announce("Deleted saved address.");
-    },
-    [announce]
-  );
 
-  const setDefaultAddress = React.useCallback(
-    (addressId: string) => {
-      const current = getAddressesSnapshot();
-      const next = current.map((item) => ({
-        ...item,
-        isDefault: item.id === addressId,
-      }));
-      writeAddressesStorage(next);
-      announce("Updated default delivery address.");
+      if (storeId) {
+        const current = getCartSnapshot();
+        writeCartStorage(
+          current.filter((item) => (item.product.storeId ?? "") !== storeId)
+        );
+      } else {
+        writeCartStorage(EMPTY_CART);
+      }
+      announce("Cleared your shopping cart.");
     },
-    [announce]
-  );
-
-  const wishlistProducts = React.useMemo(
-    () =>
-      wishlistIds
-        .map((id) => CATALOG_PRODUCTS.find((item) => item.id === id))
-        .filter((item): item is Product => Boolean(item)),
-    [wishlistIds]
+    [announce, getAccessToken, isAuthenticated, serverCart]
   );
 
   const totalBagCount = React.useMemo(
-    () => bagItems.reduce((sum, item) => sum + item.quantity, 0),
-    [bagItems]
+    () =>
+      isAuthenticated && serverCart
+        ? serverCart.totalQuantity
+        : bagItems.reduce((sum, item) => sum + item.quantity, 0),
+    [bagItems, isAuthenticated, serverCart]
   );
 
   const bagSubtotalCents = React.useMemo(
     () =>
-      bagItems.reduce(
-        (sum, item) => sum + item.product.priceCents * item.quantity,
-        0
-      ),
-    [bagItems]
+      isAuthenticated && serverCart
+        ? majorToCents(serverCart.subtotal)
+        : bagItems.reduce(
+            (sum, item) => sum + item.product.priceCents * item.quantity,
+            0
+          ),
+    [bagItems, isAuthenticated, serverCart]
+  );
+
+  const bagCurrency = React.useMemo(
+    () =>
+      isAuthenticated && serverCart
+        ? serverCart.currency
+        : (bagItems[0]?.product.currency ?? "INR"),
+    [bagItems, isAuthenticated, serverCart]
+  );
+
+  const hasBlockingCartIssues = Boolean(
+    isAuthenticated && serverCart?.hasBlockingIssues
   );
 
   const value = React.useMemo<StorefrontContextValue>(
@@ -715,27 +807,25 @@ export function StorefrontProvider({
       setSearchQuery,
       wishlistIds,
       wishlistProducts,
-      wishlistCount: wishlistIds.length,
+      wishlistCount: wishlistProducts.length,
       isWishlisted,
       toggleWishlist,
       clearWishlist,
       bagItems,
+      serverCart,
+      cartStores,
+      cartLoading,
+      cartError,
+      cartWarnings,
+      hasBlockingCartIssues,
       totalBagCount,
       bagSubtotalCents,
+      bagCurrency,
       addToBag,
       updateBagQuantity,
       removeFromBag,
       clearBag,
-      lastDemoOrder,
-      orderHistory,
-      placeDemoOrder,
-      customerProfile,
-      updateCustomerProfile,
-      savedAddresses,
-      addSavedAddress,
-      updateSavedAddress,
-      deleteSavedAddress,
-      setDefaultAddress,
+      refreshCart,
       isBagOpen,
       setIsBagOpen,
       statusMessage,
@@ -750,22 +840,20 @@ export function StorefrontProvider({
       toggleWishlist,
       clearWishlist,
       bagItems,
+      serverCart,
+      cartStores,
+      cartLoading,
+      cartError,
+      cartWarnings,
+      hasBlockingCartIssues,
       totalBagCount,
       bagSubtotalCents,
+      bagCurrency,
       addToBag,
       updateBagQuantity,
       removeFromBag,
       clearBag,
-      lastDemoOrder,
-      orderHistory,
-      placeDemoOrder,
-      customerProfile,
-      updateCustomerProfile,
-      savedAddresses,
-      addSavedAddress,
-      updateSavedAddress,
-      deleteSavedAddress,
-      setDefaultAddress,
+      refreshCart,
       isBagOpen,
       statusMessage,
     ]

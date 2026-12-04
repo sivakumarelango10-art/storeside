@@ -1,17 +1,12 @@
 import type { Metadata } from "next";
-import { AccountDashboardClient } from "@/components/account/account-dashboard-client";
+import { AccountPageClient } from "@/components/account/account-page-client";
 
 export const metadata: Metadata = {
-  title: "Customer Account",
+  title: "My Account",
   description:
-    "View your StoreSide demo profile, recent demo orders, wishlist shortcut, and saved addresses.",
+    "View and update your StoreSide account profile, invitations, and store memberships.",
 };
 
-/** Customer account dashboard route (/account). */
 export default function AccountPage() {
-  return (
-    <main id="main-content" className="flex-1 bg-white">
-      <AccountDashboardClient />
-    </main>
-  );
+  return <AccountPageClient />;
 }

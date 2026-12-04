@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { Fraunces, Geist_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { AuthProvider } from "@/components/providers/auth-provider";
 import { StorefrontProvider } from "@/components/providers/storefront-provider";
 import { AnnouncementBar } from "@/components/layout/announcement-bar";
 import { SiteHeader } from "@/components/layout/site-header";
@@ -82,14 +83,25 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         >
           Skip to main content
         </a>
-        <StorefrontProvider>
-          <div className="flex min-h-screen flex-col">
-            <AnnouncementBar />
-            <SiteHeader />
-            <div className="flex flex-1 flex-col">{children}</div>
-            <SiteFooter />
-          </div>
-        </StorefrontProvider>
+        <AuthProvider>
+          <StorefrontProvider>
+            <div className="flex min-h-screen flex-col">
+              <AnnouncementBar />
+              <Suspense
+                fallback={
+                  <header
+                    className="sticky top-0 z-40 h-16 border-b border-linen bg-white/95 backdrop-blur"
+                    aria-hidden="true"
+                  />
+                }
+              >
+                <SiteHeader />
+              </Suspense>
+              <div className="flex flex-1 flex-col">{children}</div>
+              <SiteFooter />
+            </div>
+          </StorefrontProvider>
+        </AuthProvider>
       </body>
     </html>
   );

@@ -41,6 +41,7 @@ export default defineConfig({
     root: './',
     include: ['test/**/*.spec.ts', 'src/**/*.spec.ts'],
     exclude: ['test/postgres/**/*.pg.spec.ts', '**/node_modules/**', '**/dist/**'],
+    setupFiles: ['test/vitest.setup.ts'],
     environment: 'node',
   },
   plugins: [nestTypeScriptPlugin()],

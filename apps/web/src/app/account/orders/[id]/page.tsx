@@ -1,38 +1,34 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { OrderDetailClient } from "@/components/account/order-detail-client";
+import { CustomerOrderDetailClient } from "@/components/orders/customer-order-detail-client";
 
 export const metadata: Metadata = {
-  title: "Demo Order Details",
-  description:
-    "Inspect items, delivery address, and totals for a StoreSide demo order.",
+  title: "Order Details",
+  description: "Inspect StoreSide order items, fulfillment timeline, and refund status.",
 };
 
-async function OrderDetailContent({
-  params,
-}: {
+interface OrderDetailPageProps {
   params: Promise<{ id: string }>;
-}) {
-  const { id } = await params;
-  return <OrderDetailClient orderId={decodeURIComponent(id)} />;
 }
 
-/** Demo order detail route (/account/orders/[id]) wrapped in Suspense for Cache Components. */
-export default function AccountOrderDetailPage({
+async function OrderDetailLoader({ params }: OrderDetailPageProps) {
+  const { id } = await params;
+  return <CustomerOrderDetailClient key={id} orderId={id} />;
+}
+
+export default function CustomerOrderDetailPage({
   params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+}: OrderDetailPageProps) {
   return (
     <main id="main-content" className="flex-1 bg-white">
       <Suspense
         fallback={
-          <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-            <div className="h-72 animate-pulse rounded-3xl border border-linen bg-surface" />
+          <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
+            <div className="h-72 animate-pulse rounded-3xl bg-surface-muted" />
           </div>
         }
       >
-        <OrderDetailContent params={params} />
+        <OrderDetailLoader params={params} />
       </Suspense>
     </main>
   );

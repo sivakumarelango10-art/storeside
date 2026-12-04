@@ -1,8 +1,8 @@
 "use client";
 
 import { RotateCcw } from "lucide-react";
-import { PRICE_RANGE_OPTIONS } from "@/data/catalog";
-import { SEARCH_SCOPES } from "@/data/homepage";
+import { INR_PRICE_RANGE_BOUNDS } from "@/lib/catalog";
+import type { PublicCategorySummary, PublicStoreSummary } from "@/types/api";
 import type {
   CategorySlug,
   PriceRangeId,
@@ -12,23 +12,34 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
 interface FilterPanelProps {
-  filters: ProductFilterState;
-  categoryCounts: Record<CategorySlug, number>;
+  filters: ProductFilterState & { storeSlug: string };
+  categories: readonly PublicCategorySummary[];
+  stores: readonly PublicStoreSummary[];
   hasActiveFilters: boolean;
   showTitle?: boolean;
   onCategoryChange: (category: CategorySlug) => void;
+  onStoreChange: (storeSlug: string) => void;
   onPriceRangeChange: (priceRange: PriceRangeId) => void;
   onInStockChange: (inStockOnly: boolean) => void;
   onClearAll: () => void;
 }
 
-/** Shared filter controls used in both the desktop sidebar and mobile filter drawer. */
+const PRICE_OPTIONS: readonly PriceRangeId[] = [
+  "all",
+  "under-50",
+  "50-85",
+  "over-85",
+];
+
+/** Shared filter controls backed by live storefront categories and stores. */
 export function FilterPanel({
   filters,
-  categoryCounts,
+  categories,
+  stores,
   hasActiveFilters,
   showTitle = true,
   onCategoryChange,
+  onStoreChange,
   onPriceRangeChange,
   onInStockChange,
   onClearAll,
@@ -61,19 +72,36 @@ export function FilterPanel({
       ) : null}
 
       {/* Categories */}
-      <fieldset className={cn(showTitle || hasActiveFilters ? "border-t border-linen pt-5" : "pt-1")}>
+      <fieldset
+        className={cn(
+          showTitle || hasActiveFilters ? "border-t border-linen pt-5" : "pt-1"
+        )}
+      >
         <legend className="text-xs font-semibold tracking-wider text-ink-muted uppercase">
           Category
         </legend>
         <div className="mt-3 space-y-1.5">
-          {SEARCH_SCOPES.map((scope) => {
-            const active = filters.category === scope.value;
-            const count = categoryCounts[scope.value] ?? 0;
+          <button
+            type="button"
+            onClick={() => onCategoryChange("all")}
+            aria-pressed={filters.category === "all"}
+            className={cn(
+              "flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine cursor-pointer",
+              filters.category === "all"
+                ? "bg-surface-sage font-semibold text-pine"
+                : "text-ink-secondary hover:bg-surface hover:text-ink"
+            )}
+          >
+            <span>All Categories</span>
+          </button>
+
+          {categories.map((cat) => {
+            const active = filters.category === cat.slug;
             return (
               <button
-                key={scope.value}
+                key={cat.slug}
                 type="button"
-                onClick={() => onCategoryChange(scope.value)}
+                onClick={() => onCategoryChange(cat.slug)}
                 aria-pressed={active}
                 className={cn(
                   "flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine cursor-pointer",
@@ -82,9 +110,9 @@ export function FilterPanel({
                     : "text-ink-secondary hover:bg-surface hover:text-ink"
                 )}
               >
-                <span>{scope.value === "all" ? "All Categories" : scope.label}</span>
+                <span className="truncate">{cat.name}</span>
                 <span className="font-mono text-xs text-ink-muted">
-                  {count}
+                  {cat.productCount}
                 </span>
               </button>
             );
@@ -92,31 +120,77 @@ export function FilterPanel({
         </div>
       </fieldset>
 
+      {/* Stores */}
+      {stores.length > 0 ? (
+        <fieldset className="border-t border-linen pt-5">
+          <legend className="text-xs font-semibold tracking-wider text-ink-muted uppercase">
+            Independent Store
+          </legend>
+          <div className="mt-3 space-y-1.5">
+            <button
+              type="button"
+              onClick={() => onStoreChange("")}
+              aria-pressed={!filters.storeSlug}
+              className={cn(
+                "flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine cursor-pointer",
+                !filters.storeSlug
+                  ? "bg-surface-sage font-semibold text-pine"
+                  : "text-ink-secondary hover:bg-surface hover:text-ink"
+              )}
+            >
+              <span>All Stores</span>
+            </button>
+            {stores.map((store) => {
+              const active = filters.storeSlug === store.slug;
+              return (
+                <button
+                  key={store.id}
+                  type="button"
+                  onClick={() => onStoreChange(store.slug)}
+                  aria-pressed={active}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine cursor-pointer",
+                    active
+                      ? "bg-surface-sage font-semibold text-pine"
+                      : "text-ink-secondary hover:bg-surface hover:text-ink"
+                  )}
+                >
+                  <span className="truncate">{store.name}</span>
+                  <span className="font-mono text-xs text-ink-muted">
+                    {store.productCount}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+      ) : null}
+
       {/* Price Range */}
       <fieldset className="border-t border-linen pt-5">
         <legend className="text-xs font-semibold tracking-wider text-ink-muted uppercase">
           Price Range
         </legend>
         <div className="mt-3 space-y-2">
-          {PRICE_RANGE_OPTIONS.map((option) => (
+          {PRICE_OPTIONS.map((optionId) => (
             <label
-              key={option.id}
+              key={optionId}
               className="flex cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1.5 text-sm text-ink-secondary transition-colors hover:bg-surface hover:text-ink"
             >
               <input
                 type="radio"
                 name="catalog-price-range"
-                value={option.id}
-                checked={filters.priceRange === option.id}
-                onChange={() => onPriceRangeChange(option.id)}
+                value={optionId}
+                checked={filters.priceRange === optionId}
+                onChange={() => onPriceRangeChange(optionId)}
                 className="h-4 w-4 accent-pine"
               />
               <span
                 className={cn(
-                  filters.priceRange === option.id && "font-semibold text-ink"
+                  filters.priceRange === optionId && "font-semibold text-ink"
                 )}
               >
-                {option.label}
+                {INR_PRICE_RANGE_BOUNDS[optionId].label}
               </span>
             </label>
           ))}

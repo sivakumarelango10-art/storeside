@@ -3,25 +3,25 @@
 import * as React from "react";
 import Link from "next/link";
 import { AlertCircle, ArrowRight, PackageSearch, RotateCcw } from "lucide-react";
+import { getApiErrorMessage } from "@/lib/api-client";
 import {
-  FEATURED_PRODUCTS,
-  SEARCH_SCOPES,
-  type CategorySlug,
-} from "@/data/homepage";
+  listStorefrontCategories,
+  listStorefrontProducts,
+} from "@/lib/api/catalog";
 import {
-  DEFAULT_PRODUCT_FILTERS,
-  filterAndSortProducts,
-} from "@/lib/catalog";
+  flattenCategoriesBySlug,
+  mapStorefrontSummaryToProduct,
+} from "@/lib/catalog-mapper";
 import { cn } from "@/lib/utils";
+import type { PublicCategorySummary } from "@/types/api";
+import type { CategorySlug, Product } from "@/types/catalog";
 import { useStorefront } from "@/components/providers/storefront-provider";
 import { SectionHeading } from "@/components/home/section-heading";
 import { ProductCard } from "@/components/home/product-card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
-type CatalogViewState = "ready" | "loading" | "error";
-
-/** Interactive featured products showcase with category filters, search integration, and loading/empty/error UI states. */
+/** Interactive featured products showcase backed by GET /api/v1/storefront/products. */
 export function FeaturedProducts() {
   const {
     selectedCategory,
@@ -33,28 +33,76 @@ export function FeaturedProducts() {
     addToBag,
   } = useStorefront();
 
-  const [viewState, setViewState] = React.useState<CatalogViewState>("ready");
-  const loadingTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
-    null
+  const [products, setProducts] = React.useState<Product[]>([]);
+  const [categories, setCategories] = React.useState<PublicCategorySummary[]>(
+    []
   );
+  const [loading, setLoading] = React.useState(true);
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [reloadKey, setReloadKey] = React.useState(0);
 
   React.useEffect(() => {
-    return () => {
-      if (loadingTimerRef.current) {
-        clearTimeout(loadingTimerRef.current);
-      }
-    };
+    const controller = new AbortController();
+    void listStorefrontCategories({}, controller.signal)
+      .then((tree) => {
+        const flat = flattenCategoriesBySlug(tree);
+        const deduped = new Map<string, PublicCategorySummary>();
+        for (const cat of flat) {
+          if (!deduped.has(cat.slug)) {
+            deduped.set(cat.slug, cat);
+          }
+        }
+        setCategories(Array.from(deduped.values()));
+      })
+      .catch(() => {
+        // Categories are optional for featured product rendering.
+      });
+    return () => controller.abort();
   }, []);
 
-  const filteredProducts = React.useMemo(
-    () =>
-      filterAndSortProducts(FEATURED_PRODUCTS, {
-        ...DEFAULT_PRODUCT_FILTERS,
-        query: searchQuery,
-        category: selectedCategory,
-      }),
-    [selectedCategory, searchQuery]
-  );
+  React.useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    void Promise.resolve()
+      .then(async () => {
+        if (!active) return;
+        setLoading(true);
+        setErrorMessage(null);
+        const { items } = await listStorefrontProducts(
+          {
+            page: 1,
+            limit: 6,
+            sort: "newest",
+            categorySlug:
+              selectedCategory !== "all" ? selectedCategory : undefined,
+            q: searchQuery.trim() || undefined,
+          },
+          controller.signal
+        );
+        if (!active) return;
+        setProducts(items.map(mapStorefrontSummaryToProduct));
+      })
+      .catch((error) => {
+        if (error instanceof DOMException && error.name === "AbortError") {
+          return;
+        }
+        if (active) {
+          setErrorMessage(getApiErrorMessage(error));
+          setProducts([]);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selectedCategory, searchQuery, reloadKey]);
 
   const handleCategoryChange = (category: CategorySlug) => {
     setSelectedCategory(category);
@@ -63,17 +111,6 @@ export function FeaturedProducts() {
   const resetAllFilters = () => {
     setSelectedCategory("all");
     setSearchQuery("");
-    setViewState("ready");
-  };
-
-  const retryCatalogPreview = () => {
-    setViewState("loading");
-    if (loadingTimerRef.current) {
-      clearTimeout(loadingTimerRef.current);
-    }
-    loadingTimerRef.current = setTimeout(() => {
-      setViewState("ready");
-    }, 450);
   };
 
   return (
@@ -88,11 +125,11 @@ export function FeaturedProducts() {
             headingId="featured-products-heading"
             eyebrow="Featured Goods"
             title="Curated pieces ready to ship plastic-free"
-            description="Browse static demonstration products crafted by independent StoreSide merchants."
+            description="Browse published goods directly from active independent StoreSide merchants."
           />
 
           <div className="flex flex-wrap items-center gap-3">
-            <Badge variant="neutral">Static Preview Catalog</Badge>
+            <Badge variant="eco">Live Marketplace Catalog</Badge>
             <Link
               href="/products"
               className="inline-flex items-center gap-1 text-sm font-semibold text-pine underline decoration-pine/30 underline-offset-4 transition-colors hover:text-pine-hover"
@@ -118,15 +155,29 @@ export function FeaturedProducts() {
           aria-label="Filter featured products by category"
           className="mt-8 flex flex-wrap items-center gap-2"
         >
-          {SEARCH_SCOPES.map((scope) => {
-            const active = selectedCategory === scope.value;
+          <button
+            role="tab"
+            type="button"
+            aria-selected={selectedCategory === "all"}
+            onClick={() => handleCategoryChange("all")}
+            className={cn(
+              "rounded-full border px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine cursor-pointer",
+              selectedCategory === "all"
+                ? "border-pine bg-pine text-white"
+                : "border-linen bg-white text-ink-secondary hover:border-[#cfc7b8] hover:text-ink"
+            )}
+          >
+            All Categories
+          </button>
+          {categories.slice(0, 6).map((cat) => {
+            const active = selectedCategory === cat.slug;
             return (
               <button
-                key={scope.value}
+                key={cat.slug}
                 role="tab"
                 type="button"
                 aria-selected={active}
-                onClick={() => handleCategoryChange(scope.value)}
+                onClick={() => handleCategoryChange(cat.slug)}
                 className={cn(
                   "rounded-full border px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine cursor-pointer",
                   active
@@ -134,14 +185,14 @@ export function FeaturedProducts() {
                     : "border-linen bg-white text-ink-secondary hover:border-[#cfc7b8] hover:text-ink"
                 )}
               >
-                {scope.value === "all" ? "All Categories" : scope.label}
+                {cat.name}
               </button>
             );
           })}
         </div>
 
         {/* Loading, Error, Empty, or Product Grid */}
-        {viewState === "loading" ? (
+        {loading ? (
           <div
             role="status"
             aria-label="Loading featured products"
@@ -159,7 +210,7 @@ export function FeaturedProducts() {
               </div>
             ))}
           </div>
-        ) : viewState === "error" ? (
+        ) : errorMessage ? (
           <div
             role="alert"
             className="mt-8 flex flex-col items-center justify-center rounded-2xl border border-[#e6cbc4] bg-[#fdf7f5] px-6 py-12 text-center"
@@ -169,23 +220,22 @@ export function FeaturedProducts() {
               aria-hidden="true"
             />
             <h3 className="mt-3 font-display text-xl font-semibold text-ink">
-              Unable to display preview catalog
+              Unable to load featured products
             </h3>
             <p className="mt-1.5 max-w-md text-sm text-ink-secondary">
-              Something interrupted the preview view. Reload the static
-              demonstration goods below.
+              {errorMessage}
             </p>
             <Button
               variant="primary"
               size="sm"
               className="mt-5"
-              onClick={retryCatalogPreview}
+              onClick={() => setReloadKey((k) => k + 1)}
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              Reload Preview
+              Retry Catalog
             </Button>
           </div>
-        ) : filteredProducts.length === 0 ? (
+        ) : products.length === 0 ? (
           <div
             role="status"
             className="mt-8 flex flex-col items-center justify-center rounded-2xl border border-dashed border-linen bg-white px-6 py-14 text-center"
@@ -194,25 +244,38 @@ export function FeaturedProducts() {
               <PackageSearch className="h-6 w-6" aria-hidden="true" />
             </div>
             <h3 className="mt-4 font-display text-xl font-semibold text-ink">
-              No matching goods in this preview
+              {searchQuery.trim() || selectedCategory !== "all"
+                ? "No published goods matched your filter"
+                : "No published products yet"}
             </h3>
             <p className="mt-1.5 max-w-md text-sm text-ink-secondary">
-              Try clearing your search query or switching back to all
-              categories to view all curated independent maker pieces.
+              {searchQuery.trim() || selectedCategory !== "all"
+                ? "Try clearing your search or switching back to all categories."
+                : "Create your first StoreSide storefront and publish a product from the Seller Studio."}
             </p>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="mt-5"
-              onClick={resetAllFilters}
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              Show All Featured Goods
-            </Button>
+            <div className="mt-5 flex flex-wrap justify-center gap-3">
+              {searchQuery.trim() || selectedCategory !== "all" ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={resetAllFilters}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Show All Categories
+                </Button>
+              ) : (
+                <Link
+                  href="/account#stores"
+                  className="inline-flex h-10 items-center justify-center rounded-full bg-pine px-5 text-xs font-semibold text-white transition-colors hover:bg-pine-hover"
+                >
+                  Open a Storefront
+                </Link>
+              )}
+            </div>
           </div>
         ) : (
           <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {filteredProducts.map((product) => (
+            {products.map((product) => (
               <ProductCard
                 key={product.id}
                 product={product}
