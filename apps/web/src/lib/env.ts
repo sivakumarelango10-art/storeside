@@ -149,9 +149,12 @@ function readServerApiBaseUrl(): string {
   if (raw) {
     const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
     if (!normalized.startsWith("/")) {
-      if (!productionOrVercel || !isLocalhostUrl(normalized)) {
-        return normalized;
+      if (productionOrVercel && isLocalhostUrl(normalized)) {
+        throw new Error(
+          "NEXT_PUBLIC_API_URL must use a deployed API URL in production or Vercel; localhost is only valid for local development."
+        );
       }
+      return normalized;
     } else {
       relativePrefix = normalized;
     }
@@ -256,12 +259,15 @@ export function getPublicEnv(): PublicFrontendEnv {
     if (raw) {
       const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
       if (
-        normalized.startsWith("/") ||
-        !isProductionRuntime() ||
-        !isLocalhostUrl(normalized)
+        !normalized.startsWith("/") &&
+        (isProductionRuntime() || isVercelRuntime()) &&
+        isLocalhostUrl(normalized)
       ) {
-        apiUrl = normalized;
+        throw new Error(
+          "NEXT_PUBLIC_API_URL must use a deployed API URL in production or Vercel; localhost is only valid for local development."
+        );
       }
+      apiUrl = normalized;
     } else if (isProductionRuntime() || isVercelRuntime()) {
       throw new Error(
         "Missing required public environment variable: NEXT_PUBLIC_API_URL. Configure the deployed StoreSide API base URL ending in /api/v1."
