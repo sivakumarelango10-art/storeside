@@ -16,19 +16,22 @@ function readAllMigrations(): Array<{ file: string; sql: string }> {
     .sort();
   return files.map((file) => ({
     file,
-    sql: readFileSync(join(MIGRATIONS_DIR, file), 'utf8'),
+    sql: readFileSync(join(MIGRATIONS_DIR, file), 'utf8').replace(/\r\n?/g, '\n'),
   }));
 }
 
 function stripSqlComments(sql: string): string {
-  return sql.replace(/--.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  return sql
+    .replace(/\r\n?/g, '\n')
+    .replace(/--.*$/gm, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
 }
 
 describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   const migrations = readAllMigrations();
   const combinedSql = migrations.map((m) => m.sql).join('\n');
-  const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8');
-  const seedSql = readFileSync(SEED_PATH, 'utf8');
+  const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8').replace(/\r\n?/g, '\n');
+  const seedSql = readFileSync(SEED_PATH, 'utf8').replace(/\r\n?/g, '\n');
 
   it('has all 15 ordered SQL migration files', () => {
     expect(migrations.length).toBe(15);
