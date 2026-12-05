@@ -29,6 +29,30 @@ const INTEGRATION_URL = assertSafeTestPostgresUrl(
 
 const EMPTY_AUDIT_META = { ipAddress: null, userAgent: null };
 
+async function expectPostgresPermissionDenied(
+  tx: Prisma.TransactionClient,
+  label: string,
+  operation: () => Promise<unknown>,
+): Promise<void> {
+  await tx.$executeRawUnsafe('SAVEPOINT server_only_read_sp');
+  let capturedError: unknown;
+  try {
+    await operation();
+  } catch (error: unknown) {
+    capturedError = error;
+  }
+  await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT server_only_read_sp');
+  await tx.$executeRawUnsafe('RELEASE SAVEPOINT server_only_read_sp');
+
+  const sqlState =
+    capturedError instanceof Prisma.PrismaClientKnownRequestError &&
+    typeof capturedError.meta?.['code'] === 'string'
+      ? capturedError.meta['code']
+      : undefined;
+  expect(capturedError, `${label} must be rejected`).toBeDefined();
+  expect(sqlState, `${label} must fail with PostgreSQL 42501`).toBe('42501');
+}
+
 function makeSchedulerConfig(
   overrides: Record<string, unknown> = {},
 ): ConfigService<ValidatedEnv, true> {
@@ -494,16 +518,22 @@ describe('Module 5: Live PostgreSQL 17 Concurrency, Transactions, Invariants & S
 
         // These server-only tables deny SELECT at the PostgreSQL grant layer (42501),
         // rather than returning zero rows through RLS.
-        await expect(
-          tx.$queryRaw<Array<{ id: string }>>`
-            SELECT id FROM public.stock_reservation_groups WHERE store_id = ${storeId}::uuid
-          `,
-        ).rejects.toThrow(/permission denied for table stock_reservation_groups/i);
-        await expect(
-          tx.$queryRaw<Array<{ id: string }>>`
-            SELECT id FROM public.stock_reservations WHERE store_id = ${storeId}::uuid
-          `,
-        ).rejects.toThrow(/permission denied for table stock_reservations/i);
+        await expectPostgresPermissionDenied(
+          tx,
+          'authenticated SELECT stock_reservation_groups',
+          () =>
+            tx.$queryRaw<Array<{ id: string }>>`
+              SELECT id FROM public.stock_reservation_groups WHERE store_id = ${storeId}::uuid
+            `,
+        );
+        await expectPostgresPermissionDenied(
+          tx,
+          'authenticated SELECT stock_reservations',
+          () =>
+            tx.$queryRaw<Array<{ id: string }>>`
+              SELECT id FROM public.stock_reservations WHERE store_id = ${storeId}::uuid
+            `,
+        );
 
         const memberItems = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM public.inventory_items WHERE store_id = ${storeId}::uuid
