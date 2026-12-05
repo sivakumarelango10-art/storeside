@@ -659,15 +659,16 @@ describe('External Background Worker, Cloud Tasks Queue & Google OIDC Security (
       rsaKeys.privateKey, // ggignore
       'google-oidc-key-1',
       {
-      iss: 'https://accounts.google.com',
-      aud: WORKER_AUDIENCE,
-      sub: `sa-${email}`,
-      email,
-      email_verified: true,
-      iat: nowSec,
-      exp: nowSec + 300,
-      ...overrides,
-    });
+        iss: 'https://accounts.google.com',
+        aud: WORKER_AUDIENCE,
+        sub: `sa-${email}`,
+        email,
+        email_verified: true,
+        iat: nowSec,
+        exp: nowSec + 300,
+        ...overrides,
+      },
+    );
   }
 
   beforeAll(async () => {
@@ -850,12 +851,13 @@ describe('External Background Worker, Cloud Tasks Queue & Google OIDC Security (
         rogueKeys.privateKey, // ggignore
         'google-oidc-key-1',
         {
-        iss: 'https://accounts.google.com',
-        aud: WORKER_AUDIENCE,
-        email: CLOUD_TASKS_SA,
-        email_verified: true,
-        exp: nowSec + 300,
-      });
+          iss: 'https://accounts.google.com',
+          aud: WORKER_AUDIENCE,
+          email: CLOUD_TASKS_SA,
+          email_verified: true,
+          exp: nowSec + 300,
+        },
+      );
       await request(workerApp.getHttpServer())
         .post(targetUrl)
         .set('Authorization', `Bearer ${forgedToken}`)
