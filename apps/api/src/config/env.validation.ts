@@ -22,10 +22,16 @@ const booleanFlagSchema = z.preprocess((value) => {
 
 const envSchema = z
   .object({
-    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    NODE_ENV: z.enum(['development', 'staging', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
     CORS_ORIGINS: z.string().default('http://localhost:3000'),
     SWAGGER_ENABLED: booleanFlagSchema.optional(),
+    DEMO_PAYMENTS_ENABLED: z
+      .preprocess(
+        (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+        booleanFlagSchema.optional(),
+      )
+      .default(false),
     LOG_LEVEL: z.enum(['error', 'warn', 'info', 'debug']).default('info'),
     DATABASE_URL: optionalNonEmptyString,
     DIRECT_URL: optionalNonEmptyString,
@@ -72,10 +78,11 @@ const envSchema = z
 
 export type ValidatedEnv = Omit<
   z.infer<typeof envSchema>,
-  'CORS_ORIGINS' | 'SWAGGER_ENABLED' | 'RESERVATION_EXPIRY_ENABLED'
+  'CORS_ORIGINS' | 'SWAGGER_ENABLED' | 'DEMO_PAYMENTS_ENABLED' | 'RESERVATION_EXPIRY_ENABLED'
 > & {
   CORS_ORIGINS: string[];
   SWAGGER_ENABLED: boolean;
+  DEMO_PAYMENTS_ENABLED: boolean;
   RESERVATION_EXPIRY_ENABLED: boolean;
 };
 
@@ -100,6 +107,9 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
     ...data,
     CORS_ORIGINS: corsOrigins,
     SWAGGER_ENABLED: data.SWAGGER_ENABLED ?? data.NODE_ENV !== 'production',
+    // Fail-closed security invariant: demo payments can never be enabled in production.
+    DEMO_PAYMENTS_ENABLED:
+      data.NODE_ENV === 'production' ? false : data.DEMO_PAYMENTS_ENABLED === true,
     RESERVATION_EXPIRY_ENABLED: data.RESERVATION_EXPIRY_ENABLED ?? data.NODE_ENV !== 'test',
   };
 }
