@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "StoreSide NestJS modular monolith backend API",
   "private": true,
+  "packageManager": "pnpm@12.25.1",
   "scripts": {
     "build": "nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
@@ -14,6 +15,9 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
+    "start:worker": "nest start -e worker.main",
+    "start:worker:dev": "nest start -e worker.main --watch",
+    "start:worker:prod": "node dist/worker.main",
     "lint": "eslint \"{src,test}/**/*.ts\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
