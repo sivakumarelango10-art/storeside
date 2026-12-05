@@ -94,6 +94,9 @@ jobs:
       - name: Frontend lint
         run: pnpm --filter web run lint
 
+      - name: Frontend unit tests
+        run: pnpm --filter web run test
+
       - name: Frontend production build
         run: pnpm --filter web run build
 
