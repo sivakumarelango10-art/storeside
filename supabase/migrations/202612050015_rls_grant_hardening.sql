@@ -254,6 +254,13 @@ alter default privileges for role postgres in schema public
 alter default privileges for role postgres in schema public
   grant all on sequences to service_role;
 
+-- PostgreSQL grants EXECUTE on newly created functions to PUBLIC by default at the
+-- global level. A schema-scoped REVOKE cannot cancel that global default grant.
+-- Revoke it globally for functions created by postgres, then grant backend access
+-- only through the schema-scoped service_role default below.
+alter default privileges for role postgres
+  revoke execute on functions from public, anon, authenticated;
+
 alter default privileges for role postgres in schema public
   revoke all on functions from public, anon, authenticated;
 alter default privileges for role postgres in schema public
