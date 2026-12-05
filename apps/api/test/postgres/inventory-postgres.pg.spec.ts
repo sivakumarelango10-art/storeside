@@ -492,18 +492,22 @@ describe('Module 5: Live PostgreSQL 17 Concurrency, Transactions, Invariants & S
         await tx.$executeRawUnsafe('SET LOCAL ROLE authenticated');
         await tx.$executeRaw`SELECT set_config('request.jwt.claim.sub', ${ownerId}, true)`;
 
-        const clientGroups = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM public.stock_reservation_groups WHERE store_id = ${storeId}::uuid
-        `;
-        const clientLines = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM public.stock_reservations WHERE store_id = ${storeId}::uuid
-        `;
+        // These server-only tables deny SELECT at the PostgreSQL grant layer (42501),
+        // rather than returning zero rows through RLS.
+        await expect(
+          tx.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM public.stock_reservation_groups WHERE store_id = ${storeId}::uuid
+          `,
+        ).rejects.toThrow(/permission denied for table stock_reservation_groups/i);
+        await expect(
+          tx.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM public.stock_reservations WHERE store_id = ${storeId}::uuid
+          `,
+        ).rejects.toThrow(/permission denied for table stock_reservations/i);
+
         const memberItems = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM public.inventory_items WHERE store_id = ${storeId}::uuid
         `;
-
-        expect(clientGroups).toHaveLength(0);
-        expect(clientLines).toHaveLength(0);
         expect(memberItems).toHaveLength(1);
       });
 
