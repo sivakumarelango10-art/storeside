@@ -655,7 +655,7 @@ describe('External Background Worker, Cloud Tasks Queue & Google OIDC Security (
 
   function mintValidToken(email: string, overrides: Record<string, unknown> = {}): string {
     const nowSec = Math.floor(Date.now() / 1000);
-    return signOidcJwt(rsaKeys.privateKey, 'google-oidc-key-1', {
+    return signOidcJwt(rsaKeys.privateKey, 'google-oidc-key-1', { // ggignore - ephemeral RSA key generated in-memory for this test
       iss: 'https://accounts.google.com',
       aud: WORKER_AUDIENCE,
       sub: `sa-${email}`,
