@@ -311,13 +311,19 @@ class IntentionalRollbackError extends Error {
 }
 
 function getSqlState(error: unknown): string | undefined {
-  if (error instanceof Prisma.PrismaClientKnownRequestError) {
-    const metaCode = error.meta?.['code'];
-    return typeof metaCode === 'string' ? metaCode : error.code;
-  }
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const codeVal = (error as { code?: unknown }).code;
-    return typeof codeVal === 'string' ? codeVal : undefined;
+  if (typeof error === 'object' && error !== null) {
+    const candidate = error as { code?: unknown; meta?: unknown };
+    if (typeof candidate.meta === 'object' && candidate.meta !== null && 'code' in candidate.meta) {
+      const metaCode = (candidate.meta as { code?: unknown }).code;
+      if (typeof metaCode === 'string' && /^\d{5}$/.test(metaCode)) {
+        return metaCode;
+      }
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      const metaCode = error.meta?.['code'];
+      return typeof metaCode === 'string' ? metaCode : error.code;
+    }
+    return typeof candidate.code === 'string' ? candidate.code : undefined;
   }
   return undefined;
 }
@@ -520,7 +526,7 @@ describe('Module 6 P1: Live PostgreSQL 17 RLS, Grants, Sequences, Functions & Te
         auth_trunc: boolean;
         auth_ref: boolean;
         auth_trig: boolean;
-        srv_all_seven: boolean;
+        srv_all_eight: boolean;
       }>
     >`
       select
@@ -542,12 +548,13 @@ describe('Module 6 P1: Live PostgreSQL 17 RLS, Grants, Sequences, Functions & Te
         (
           has_table_privilege('service_role', c.oid, 'SELECT')
           and has_table_privilege('service_role', c.oid, 'INSERT')
+          and has_table_privilege('service_role', c.oid, 'MAINTAIN')
           and has_table_privilege('service_role', c.oid, 'UPDATE')
           and has_table_privilege('service_role', c.oid, 'DELETE')
           and has_table_privilege('service_role', c.oid, 'TRUNCATE')
           and has_table_privilege('service_role', c.oid, 'REFERENCES')
           and has_table_privilege('service_role', c.oid, 'TRIGGER')
-        ) as srv_all_seven
+        ) as srv_all_eight
       from pg_class c
       join pg_namespace n on n.oid = c.relnamespace
       where n.nspname = 'public' and c.relkind = 'r'
@@ -567,6 +574,7 @@ describe('Module 6 P1: Live PostgreSQL 17 RLS, Grants, Sequences, Functions & Te
       expect(row?.service_privs ?? []).toEqual([
         'DELETE',
         'INSERT',
+        'MAINTAIN',
         'REFERENCES',
         'SELECT',
         'TRIGGER',
@@ -592,7 +600,7 @@ describe('Module 6 P1: Live PostgreSQL 17 RLS, Grants, Sequences, Functions & Te
         auth_trunc: false,
         auth_ref: false,
         auth_trig: false,
-        srv_all_seven: true,
+        srv_all_eight: true,
       });
     }
 
@@ -617,7 +625,7 @@ describe('Module 6 P1: Live PostgreSQL 17 RLS, Grants, Sequences, Functions & Te
         c.relname as table_name,
         a.attname as column_name,
         exists (
-          select 1 from aclexplode(coalesce(a.attacl, array[]::aclitem[])) acl
+          select 1 from aclexplode(a.attacl) acl
           where acl.grantee in (0, 'anon'::regrole::oid, 'authenticated'::regrole::oid)
         ) as has_client_or_public_attacl,
         has_column_privilege('anon', c.oid, a.attname, 'SELECT') as anon_col_sel,
@@ -782,11 +790,11 @@ describe('Module 6 P1: Live PostgreSQL 17 RLS, Grants, Sequences, Functions & Te
           c.relname as table_name,
           a.attname as column_name,
           exists (
-            select 1 from aclexplode(coalesce(a.attacl, array[]::aclitem[])) acl
+            select 1 from aclexplode(a.attacl) acl
             where acl.grantee = 'authenticated'::regrole::oid and acl.privilege_type = 'UPDATE'
           ) as has_attacl_auth_update,
           exists (
-            select 1 from aclexplode(coalesce(a.attacl, array[]::aclitem[])) acl
+            select 1 from aclexplode(a.attacl) acl
             where acl.grantee = 'anon'::regrole::oid and acl.privilege_type = 'SELECT'
           ) as has_attacl_anon_select,
           has_column_privilege('authenticated', 'public.orders'::regclass, 'grand_total', 'UPDATE') as eff_auth_upd,
@@ -835,7 +843,7 @@ describe('Module 6 P1: Live PostgreSQL 17 RLS, Grants, Sequences, Functions & Te
         select
           c.relname as table_name,
           exists (
-            select 1 from aclexplode(coalesce(a.attacl, array[]::aclitem[])) acl
+            select 1 from aclexplode(a.attacl) acl
             where acl.grantee in (0, 'anon'::regrole::oid, 'authenticated'::regrole::oid)
           ) as has_any_client_attacl,
           has_column_privilege('authenticated', 'public.orders'::regclass, 'grand_total', 'UPDATE') as eff_auth_upd,
