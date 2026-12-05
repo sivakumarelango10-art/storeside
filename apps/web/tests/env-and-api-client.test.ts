@@ -110,6 +110,27 @@ test("fails with an actionable configuration error when a deployed browser has n
   );
 });
 
+test("rejects localhost API URLs in deployed server and public environment config", () => {
+  clearApiEnv();
+  const mutableEnv = process.env as Record<string, string | undefined>;
+  mutableEnv.NODE_ENV = "production";
+  mutableEnv.VERCEL = "1";
+  mutableEnv.VERCEL_URL = "storeside-one.vercel.app";
+  mutableEnv.NEXT_PUBLIC_API_URL = "http://localhost:4000/api/v1";
+  mutableEnv.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+  mutableEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
+
+  delete (globalThis as { window?: unknown }).window;
+  assert.throws(
+    () => getApiBaseUrl(),
+    /NEXT_PUBLIC_API_URL must use a deployed API URL/
+  );
+  assert.throws(
+    () => getPublicEnv(),
+    /NEXT_PUBLIC_API_URL must use a deployed API URL/
+  );
+});
+
 test("never produces relative URL or localhost on server in production", () => {
   clearApiEnv();
   const mutableEnv = process.env as Record<string, string | undefined>;
