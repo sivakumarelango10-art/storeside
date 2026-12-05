@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "incremental": false,
+    "noEmit": true
+  },
+  "include": ["vitest.config.ts", "vitest.pg.config.ts"]
+}
