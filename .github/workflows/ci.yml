@@ -34,7 +34,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Install API dependencies (frozen lockfile)
-        working-directory: ../..
+        working-directory: .
         run: pnpm install --frozen-lockfile --filter @storeside/api
 
       - name: Generate Prisma Client
