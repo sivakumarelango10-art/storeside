@@ -269,7 +269,7 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
     const rawCheckoutMigration =
       migrations.find((m) => m.file === '202612040014_cart_and_checkout_enhancements.sql')?.sql ??
       '';
-    const checkoutMigration = stripSqlComments(rawCheckoutMigration);
+    const checkoutMigration = stripSqlComments(rawCheckoutMigration).replace(/\r\n/g, '\n');
 
     expect(checkoutMigration).not.toEqual('');
     expect(checkoutMigration.toLowerCase()).not.toContain('concurrently');
