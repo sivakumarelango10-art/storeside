@@ -825,7 +825,7 @@ describe('External Background Worker, Cloud Tasks Queue & Google OIDC Security (
 
       // alg: none
       const algNoneToken = signOidcJwt(
-        rsaKeys.privateKey,
+        rsaKeys.privateKey, // ggignore - ephemeral RSA key generated in-memory for alg-none test
         'google-oidc-key-1',
         {
           iss: 'https://accounts.google.com',
