@@ -1,15 +1,15 @@
 # StoreSide — Hosted Supabase Production Security Audit Report
 
-**Audit Date:** 2026-12-05  
-**Mode:** Strictly Read-Only Audit (`SELECT`-only queries against hosted PostgreSQL; static code/SQL inspection; isolated in-memory test verification; zero DDL/DML/GRANT/REVOKE/deployment/Git mutations)  
-**Target Environment:** Hosted Supabase project `rappwdbklagqnnadytav` (`https://rappwdbklagqnnadytav.supabase.co`, PostgreSQL `17.12` on `aarch64-unknown-linux-gnu`)  
+**Audit Date:** 2026-12-05
+**Mode:** Strictly Read-Only Audit (`SELECT`-only queries against hosted PostgreSQL; static code/SQL inspection; isolated in-memory test verification; zero DDL/DML/GRANT/REVOKE/deployment/Git mutations)
+**Target Environment:** Hosted Supabase project `rappwdbklagqnnadytav` (`https://rappwdbklagqnnadytav.supabase.co`, PostgreSQL `17.12` on `aarch64-unknown-linux-gnu`)
 **Repository Baseline:** Branch `dev` at commit `b86d25f` (`Merge pull request #10 from sivakumarelango10-art/fix/security-p0-demo-payments-p1-rls-hardening`, including `1924cbe` and `b92d49e`)
 
 ---
 
 ## Executive Summary & Verdict
 
-> **FINAL VERDICT: NO-GO — Production deployment blocked.**  
+> **FINAL VERDICT: NO-GO — Production deployment blocked.**
 > *(For controlled staging/demo ONLY: `0014` and `0015` are safe to apply sequentially `0014 -> 0015` after preflight backup checks.)*
 
 ### Why Production Is Blocked (`NO-GO`)

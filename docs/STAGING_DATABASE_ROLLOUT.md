@@ -1,12 +1,12 @@
 # StoreSide — Staging Database Rollout Runbook (`0014` -> `0015`)
 
-**Target Environment:** Hosted Supabase (`rappwdbklagqnnadytav`) — **Staging / Controlled Demo Rollout Only**  
-**Repository Baseline:** Branch `dev` (`b86d25f` + CRLF fix in `apps/api/test/schema-and-rls.spec.ts`)  
+**Target Environment:** Hosted Supabase (`rappwdbklagqnnadytav`) — **Staging / Controlled Demo Rollout Only**
+**Repository Baseline:** Branch `dev` (`b86d25f` + CRLF fix in `apps/api/test/schema-and-rls.spec.ts`)
 **Migration Scope:**
 1. `supabase/migrations/202612040014_cart_and_checkout_enhancements.sql`
 2. `supabase/migrations/202612050015_rls_grant_hardening.sql`
 
-> **SAFETY CLASSIFICATION CONVENTION:**  
+> **SAFETY CLASSIFICATION CONVENTION:**
 > Every SQL block below is explicitly labeled as either **`[READ-ONLY]`** (`SELECT` inspection only; zero state mutation) or **`[MUTATING DDL/DCL]`** (changes schema, policies, grants, defaults, or migration history — **do NOT execute without approved change window and verified backup**).
 
 ---
@@ -72,7 +72,7 @@ FROM (
 
 ## 3. Migration `0014` Execution Instructions **`[MUTATING DDL]`**
 
-**Precondition:** Section 2 checks passed cleanly and Section 1 backup is confirmed.  
+**Precondition:** Section 2 checks passed cleanly and Section 1 backup is confirmed.
 **File:** `supabase/migrations/202612040014_cart_and_checkout_enhancements.sql`
 
 > **WARNING `[MUTATING DDL]`:** Alters `public.cart_items` and `public.checkout_sessions` and creates indexes (`checkout_sessions_shipping_address_id_idx`, `checkout_sessions_cart_open_uidx`).
@@ -145,7 +145,7 @@ ORDER BY indexname;
 
 ## 5. Migration `0015` Execution Instructions **`[MUTATING DDL/DCL]`**
 
-**Precondition:** Section 4 passed cleanly (`0014` applied and verified).  
+**Precondition:** Section 4 passed cleanly (`0014` applied and verified).
 **File:** `supabase/migrations/202612050015_rls_grant_hardening.sql`
 
 > **WARNING `[MUTATING DDL/DCL]`:** Drops `29` direct client write policies, replaces `11` `SELECT` policies and adds `2` admin `SELECT` policies (`plans_select_admin`, `entitlements_select_admin`), revokes all existing `public` table/sequence grants from `PUBLIC`, `anon`, and `authenticated`, locks `postgres` default privileges (globally for function `EXECUTE`, and in schema `public` for tables/sequences/functions), grants `SELECT` allowlists (`7` tables `anon`, `32` tables `authenticated`), and preserves `service_role`.
