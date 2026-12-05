@@ -893,6 +893,54 @@ function createInMemoryPhase4Prisma() {
   };
 }
 
+async function createOrdersTestApp(
+  envConfig: Record<string, unknown>,
+  mockPrisma: ReturnType<typeof createInMemoryPhase4Prisma>,
+  tokenUsers: Record<string, { userId: string; email: string }>,
+): Promise<{ app: INestApplication; refundProcessor: RefundProcessorService }> {
+  const moduleRef = await Test.createTestingModule({
+    imports: [
+      ConfigModule.forRoot({
+        isGlobal: true,
+        ignoreEnvFile: true,
+        validate: () => validateEnv(envConfig),
+      }),
+      PrismaModule,
+      AuditModule,
+      SupabaseModule,
+      AddressesModule,
+      CartModule,
+      PaymentsModule,
+      OrdersModule,
+    ],
+    providers: [
+      { provide: APP_GUARD, useClass: JwtAuthGuard },
+      { provide: APP_GUARD, useClass: PlatformAdminGuard },
+      { provide: APP_GUARD, useClass: StoreMemberGuard },
+      { provide: APP_GUARD, useClass: PermissionsGuard },
+    ],
+  })
+    .overrideProvider(PrismaService)
+    .useValue(mockPrisma)
+    .overrideProvider(SupabaseService)
+    .useValue({
+      getPublicProductMediaUrl: (path: string) =>
+        `https://cdn.example.supabase.co/storage/v1/object/public/product-media/${path}`,
+      verifyUserToken: vi.fn(async (token: string) => {
+        const found = tokenUsers[token];
+        if (!found) throw new Error('Invalid token');
+        return { userId: found.userId, email: found.email, rawClaims: {} };
+      }),
+    })
+    .compile();
+
+  const app = moduleRef.createNestApplication();
+  configureApp(app);
+  await app.init();
+  const refundProcessor = moduleRef.get(RefundProcessorService);
+  return { app, refundProcessor };
+}
+
 describe('Phase 4 Cart, Addresses, Checkout, Orders & Demo Refund E2E', () => {
   let app: INestApplication;
   let refundProcessor: RefundProcessorService;
@@ -906,46 +954,13 @@ describe('Phase 4 Cart, Addresses, Checkout, Orders & Demo Refund E2E', () => {
   };
 
   beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          ignoreEnvFile: true,
-          validate: validateEnv,
-        }),
-        PrismaModule,
-        AuditModule,
-        SupabaseModule,
-        AddressesModule,
-        CartModule,
-        PaymentsModule,
-        OrdersModule,
-      ],
-      providers: [
-        { provide: APP_GUARD, useClass: JwtAuthGuard },
-        { provide: APP_GUARD, useClass: PlatformAdminGuard },
-        { provide: APP_GUARD, useClass: StoreMemberGuard },
-        { provide: APP_GUARD, useClass: PermissionsGuard },
-      ],
-    })
-      .overrideProvider(PrismaService)
-      .useValue(mockPrisma)
-      .overrideProvider(SupabaseService)
-      .useValue({
-        getPublicProductMediaUrl: (path: string) =>
-          `https://cdn.example.supabase.co/storage/v1/object/public/product-media/${path}`,
-        verifyUserToken: vi.fn(async (token: string) => {
-          const found = tokenUsers[token];
-          if (!found) throw new Error('Invalid token');
-          return { userId: found.userId, email: found.email, rawClaims: {} };
-        }),
-      })
-      .compile();
-
-    app = moduleRef.createNestApplication();
-    configureApp(app);
-    await app.init();
-    refundProcessor = moduleRef.get(RefundProcessorService);
+    const initialized = await createOrdersTestApp(
+      { NODE_ENV: 'staging', DEMO_PAYMENTS_ENABLED: 'true' },
+      mockPrisma,
+      tokenUsers,
+    );
+    app = initialized.app;
+    refundProcessor = initialized.refundProcessor;
   });
 
   beforeEach(() => {
@@ -1284,5 +1299,180 @@ describe('Phase 4 Cart, Addresses, Checkout, Orders & Demo Refund E2E', () => {
 
     expect(delivered.body.data.status).toBe(OrderStatus.delivered);
     expect(delivered.body.data.deliveredAt).toBeTruthy();
+  });
+});
+
+describe('P0 Demo Payment Server-Side Gate E2E', () => {
+  const tokenUsers: Record<string, { userId: string; email: string }> = {
+    'customer-a-token': { userId: CUSTOMER_A_ID, email: 'customer-a@example.com' },
+  };
+
+  const baseShippingAddress = {
+    recipientName: 'Ananya Rao',
+    line1: '10 Residency Road',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    postalCode: '560025',
+  };
+
+  async function seedCartItem(app: INestApplication) {
+    await request(app.getHttpServer())
+      .post('/api/v1/cart/items')
+      .set('Authorization', 'Bearer customer-a-token')
+      .send({ variantId: VAR_A_ID, quantity: 2 })
+      .expect(200);
+  }
+
+  it('always rejects demo payments in production even when DEMO_PAYMENTS_ENABLED=true and blocks client bypass', async () => {
+    const mockPrisma = createInMemoryPhase4Prisma();
+    mockPrisma.reset();
+    const { app } = await createOrdersTestApp(
+      {
+        NODE_ENV: 'production',
+        DEMO_PAYMENTS_ENABLED: 'true',
+        DATABASE_URL: 'postgresql://postgres:pass@db.example.com:5432/postgres',
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
+        SUPABASE_SECRET_KEY: 'sb_secret_test',
+        SUPABASE_JWKS_URL: 'https://example.supabase.co/auth/v1/.well-known/jwks.json',
+      },
+      mockPrisma,
+      tokenUsers,
+    );
+
+    try {
+      await seedCartItem(app);
+
+      const preview = await request(app.getHttpServer())
+        .post('/api/v1/checkout/preview')
+        .set('Authorization', 'Bearer customer-a-token')
+        .send({})
+        .expect(200);
+      expect(preview.body.data.canCheckout).toBe(false);
+      expect(preview.body.data.blockingIssues).toContain(
+        'Simulated demo payments are disabled in this environment',
+      );
+
+      for (const outcome of ['successful', 'pending', 'failed', undefined] as const) {
+        const res = await request(app.getHttpServer())
+          .post('/api/v1/checkout')
+          .set('Authorization', 'Bearer customer-a-token')
+          .send({
+            idempotencyKey: `prod_block_${outcome ?? 'omitted'}`,
+            address: baseShippingAddress,
+            ...(outcome ? { demoPaymentOutcome: outcome } : {}),
+          })
+          .expect(403);
+
+        expect(res.body.error.code).toBe('DEMO_PAYMENTS_DISABLED');
+      }
+
+      // Client payload tampering with extra payment status fields cannot bypass validation/gate
+      await request(app.getHttpServer())
+        .post('/api/v1/checkout')
+        .set('Authorization', 'Bearer customer-a-token')
+        .send({
+          idempotencyKey: 'prod_tamper_fields',
+          address: baseShippingAddress,
+          demoPaymentOutcome: 'successful',
+          paymentStatus: 'paid',
+          status: 'confirmed',
+        })
+        .expect(400);
+
+      expect(mockPrisma.state.orders.size).toBe(0);
+      expect(mockPrisma.state.payments.size).toBe(0);
+      expect(mockPrisma.state.inventoryItems.get('inv-a')!['onHand']).toBe(5);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects demo payments in staging when DEMO_PAYMENTS_ENABLED is missing or false', async () => {
+    for (const envConfig of [
+      { NODE_ENV: 'staging' },
+      { NODE_ENV: 'staging', DEMO_PAYMENTS_ENABLED: 'false' },
+    ]) {
+      const mockPrisma = createInMemoryPhase4Prisma();
+      mockPrisma.reset();
+      const { app } = await createOrdersTestApp(envConfig, mockPrisma, tokenUsers);
+
+      try {
+        await seedCartItem(app);
+
+        const res = await request(app.getHttpServer())
+          .post('/api/v1/checkout')
+          .set('Authorization', 'Bearer customer-a-token')
+          .send({
+            idempotencyKey: `stg_block_${String(envConfig.DEMO_PAYMENTS_ENABLED ?? 'missing')}`,
+            address: baseShippingAddress,
+            demoPaymentOutcome: 'successful',
+          })
+          .expect(403);
+
+        expect(res.body.error.code).toBe('DEMO_PAYMENTS_DISABLED');
+        expect(mockPrisma.state.orders.size).toBe(0);
+        expect(mockPrisma.state.payments.size).toBe(0);
+        expect(mockPrisma.state.inventoryItems.get('inv-a')!['onHand']).toBe(5);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
+  it('permits demo payments in staging when DEMO_PAYMENTS_ENABLED=true and blocks paid orders on failed outcomes', async () => {
+    const mockPrisma = createInMemoryPhase4Prisma();
+    mockPrisma.reset();
+    const { app } = await createOrdersTestApp(
+      { NODE_ENV: 'staging', DEMO_PAYMENTS_ENABLED: 'true' },
+      mockPrisma,
+      tokenUsers,
+    );
+
+    try {
+      await seedCartItem(app);
+
+      // Failed outcome must never create paid/confirmed orders
+      await request(app.getHttpServer())
+        .post('/api/v1/checkout')
+        .set('Authorization', 'Bearer customer-a-token')
+        .send({
+          idempotencyKey: 'stg_failed_1',
+          address: baseShippingAddress,
+          demoPaymentOutcome: 'failed',
+        })
+        .expect(400);
+      expect(mockPrisma.state.orders.size).toBe(0);
+      expect(mockPrisma.state.payments.size).toBe(0);
+
+      // Pending outcome creates pending order + pending payment
+      const pendingRes = await request(app.getHttpServer())
+        .post('/api/v1/checkout')
+        .set('Authorization', 'Bearer customer-a-token')
+        .send({
+          idempotencyKey: 'stg_pending_1',
+          address: baseShippingAddress,
+          demoPaymentOutcome: 'pending',
+        })
+        .expect(201);
+      expect(pendingRes.body.data.orders[0].status).toBe(OrderStatus.pending);
+      expect(pendingRes.body.data.orders[0].paymentStatus).toBe(PaymentStatus.pending);
+
+      // Successful outcome creates confirmed order + paid payment
+      await seedCartItem(app);
+      const okRes = await request(app.getHttpServer())
+        .post('/api/v1/checkout')
+        .set('Authorization', 'Bearer customer-a-token')
+        .send({
+          idempotencyKey: 'stg_success_1',
+          address: baseShippingAddress,
+          demoPaymentOutcome: 'successful',
+        })
+        .expect(201);
+      expect(okRes.body.data.orders[0].status).toBe(OrderStatus.confirmed);
+      expect(okRes.body.data.orders[0].paymentStatus).toBe(PaymentStatus.paid);
+    } finally {
+      await app.close();
+    }
   });
 });

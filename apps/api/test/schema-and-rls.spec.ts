@@ -30,8 +30,8 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8');
   const seedSql = readFileSync(SEED_PATH, 'utf8');
 
-  it('has all 14 ordered SQL migration files', () => {
-    expect(migrations.length).toBe(14);
+  it('has all 15 ordered SQL migration files', () => {
+    expect(migrations.length).toBe(15);
     expect(migrations.map((m) => m.file)).toEqual([
       '202612020001_extensions_and_enums.sql',
       '202612020002_identity_and_tenancy.sql',
@@ -47,6 +47,7 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       '202612040012_inventory_reservations_enhancements.sql',
       '202612040013_phase4_cart_checkout_orders.sql',
       '202612040014_cart_and_checkout_enhancements.sql',
+      '202612050015_rls_grant_hardening.sql',
     ]);
   });
 
@@ -286,6 +287,42 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
     );
     expect(prismaSchema).toContain(
       'requestFingerprint      String?               @map("request_fingerprint")',
+    );
+  });
+
+  it('enforces backend-only writes, least-privilege defaults, and isolated SELECT policies in migration 0015', () => {
+    const rawRlsHardeningMigration =
+      migrations.find((m) => m.file === '202612050015_rls_grant_hardening.sql')?.sql ?? '';
+    const rlsHardeningMigration = stripSqlComments(rawRlsHardeningMigration)
+      .replace(/\r\n/g, '\n')
+      .toLowerCase();
+
+    expect(rlsHardeningMigration).not.toEqual('');
+    expect(rlsHardeningMigration).not.toMatch(
+      /\bgrant\s+all\b[^;]*\bto\s+(public|anon|authenticated)\b/,
+    );
+    expect(rlsHardeningMigration).not.toMatch(
+      /\bcreate\s+policy\b[\s\S]*?\bfor\s+(insert|update|delete|all)\b/,
+    );
+    expect(rlsHardeningMigration).not.toContain('to public');
+    expect(rlsHardeningMigration).toContain('drop policy if exists orders_update_member');
+    expect(rlsHardeningMigration).toContain('drop policy if exists carts_write_customer_or_member');
+    expect(rlsHardeningMigration).toContain('drop policy if exists cart_items_write');
+    expect(rlsHardeningMigration).toContain(
+      'revoke all on all tables in schema public from public, anon, authenticated;',
+    );
+    expect(rlsHardeningMigration).toContain(
+      'revoke all on all sequences in schema public from public, anon, authenticated;',
+    );
+    expect(rlsHardeningMigration).toContain(
+      'grant all on all tables in schema public to service_role;',
+    );
+    expect(rlsHardeningMigration).toContain(
+      'alter default privileges for role postgres in schema public\n  revoke all on functions from public, anon, authenticated;',
+    );
+    expect(rlsHardeningMigration).toContain('create policy plans_select_admin on public.plans');
+    expect(rlsHardeningMigration).toContain(
+      'create policy entitlements_select_admin on public.entitlements',
     );
   });
 });

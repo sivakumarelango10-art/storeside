@@ -1,7 +1,10 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PaymentStatus, RefundStatus } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { ERROR_CODES } from '../../common/constants/error-codes';
+import { ValidatedEnv } from '../../config/env.validation';
+import { assertDemoPaymentsEnabled, isDemoPaymentsAllowed } from './demo-payment-policy';
 import {
   CompleteRefundResult,
   InitiatePaymentInput,
@@ -15,14 +18,26 @@ export const DEMO_PAYMENT_PROVIDER_NAME = 'demo';
 
 /**
  * Simulated payment gateway adapter for Phase 4 demonstrations.
- * Explicitly marks all payments and refunds as simulated demo activity (no real monetary charges).
+ * Explicitly marks all payments and refunds as simulated demo activity (no real monetary charges)
+ * and fails closed unless running in a non-production environment with `DEMO_PAYMENTS_ENABLED=true`.
  */
 @Injectable()
 export class DemoPaymentGatewayService implements PaymentGatewayProvider {
   readonly providerName = DEMO_PAYMENT_PROVIDER_NAME;
   readonly isSimulatedDemo = true;
 
+  constructor(
+    @Optional()
+    private readonly configService?: ConfigService<ValidatedEnv, true>,
+  ) {}
+
+  isEnabled(): boolean {
+    return isDemoPaymentsAllowed(this.configService);
+  }
+
   async initiatePayment(input: InitiatePaymentInput): Promise<InitiatePaymentResult> {
+    assertDemoPaymentsEnabled(this.configService);
+
     const outcome = input.outcome ?? 'successful';
     if (outcome === 'failed') {
       throw new BadRequestException({
@@ -51,6 +66,8 @@ export class DemoPaymentGatewayService implements PaymentGatewayProvider {
   }
 
   async initiateRefund(input: InitiateRefundInput): Promise<InitiateRefundResult> {
+    assertDemoPaymentsEnabled(this.configService);
+
     return {
       provider: this.providerName,
       initialStatus: RefundStatus.pending,
@@ -69,6 +86,8 @@ export class DemoPaymentGatewayService implements PaymentGatewayProvider {
   }
 
   async completeRefund(refundId: string): Promise<CompleteRefundResult> {
+    assertDemoPaymentsEnabled(this.configService);
+
     const providerRefundId = `demo_rfd_${refundId.replace(/-/g, '').slice(0, 14)}`;
     return {
       providerRefundId,
