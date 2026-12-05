@@ -163,31 +163,17 @@ export function AccountPageClient() {
       setStoresError(null);
 
       try {
-        const [storesResult, invitesResult] = await Promise.allSettled([
+        const [storesResult, invitesResult] = await Promise.all([
           listMyStores(token, { page: 1, limit: 20 }, signal),
           listMyInvitations(token, signal),
         ]);
-
-        if (signal?.aborted) return;
-
-        if (storesResult.status === "fulfilled") {
-          setStores(storesResult.value.items);
-          setStoresError(null);
-        } else {
-          setStoresError(getApiErrorMessage(storesResult.reason));
+        setStores(storesResult.items);
+        setInvitations(invitesResult);
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") {
+          return;
         }
-
-        if (invitesResult.status === "fulfilled") {
-          setInvitations(invitesResult.value);
-        } else if (
-          !(invitesResult.reason instanceof DOMException &&
-            invitesResult.reason.name === "AbortError")
-        ) {
-          setStoresError((current) =>
-            current ??
-            `Unable to load store invitations: ${getApiErrorMessage(invitesResult.reason)}`
-          );
-        }
+        setStoresError(getApiErrorMessage(error));
       } finally {
         setStoresLoading(false);
         setInvitationsLoading(false);
@@ -207,33 +193,27 @@ export function AccountPageClient() {
         setStoresLoading(true);
         setInvitationsLoading(true);
         setStoresError(null);
-        const [storesResult, invitesResult] = await Promise.allSettled([
-          listMyStores(token, { page: 1, limit: 20 }, controller.signal),
-          listMyInvitations(token, controller.signal),
-        ]);
-        if (!active || controller.signal.aborted) return;
-
-        if (storesResult.status === "fulfilled") {
-          setStores(storesResult.value.items);
-          setStoresError(null);
-        } else {
-          setStoresError(getApiErrorMessage(storesResult.reason));
+        try {
+          const [storesResult, invitesResult] = await Promise.all([
+            listMyStores(token, { page: 1, limit: 20 }, controller.signal),
+            listMyInvitations(token, controller.signal),
+          ]);
+          if (!active) return;
+          setStores(storesResult.items);
+          setInvitations(invitesResult);
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") {
+            return;
+          }
+          if (active) {
+            setStoresError(getApiErrorMessage(error));
+          }
+        } finally {
+          if (active) {
+            setStoresLoading(false);
+            setInvitationsLoading(false);
+          }
         }
-
-        if (invitesResult.status === "fulfilled") {
-          setInvitations(invitesResult.value);
-        } else if (
-          !(invitesResult.reason instanceof DOMException &&
-            invitesResult.reason.name === "AbortError")
-        ) {
-          setStoresError((current) =>
-            current ??
-            `Unable to load store invitations: ${getApiErrorMessage(invitesResult.reason)}`
-          );
-        }
-
-        setStoresLoading(false);
-        setInvitationsLoading(false);
       });
 
     return () => {
