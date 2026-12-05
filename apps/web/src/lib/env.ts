@@ -1,6 +1,7 @@
 /**
- * Validated public frontend environment configuration.
- * Only `NEXT_PUBLIC_*` variables are read here; never access backend secrets.
+ * Validated public frontend environment configuration and API URL resolution.
+ * Only `NEXT_PUBLIC_*` and public Vercel runtime host variables are read here;
+ * never access backend secrets or database credentials.
  */
 
 export interface PublicFrontendEnv {
@@ -10,6 +11,8 @@ export interface PublicFrontendEnv {
 }
 
 const DEFAULT_LOCAL_API_URL = "http://localhost:4000/api/v1";
+const SAME_ORIGIN_API_PREFIX = "/api/v1";
+const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
 function normalizeHttpUrl(raw: string | undefined, name: string): string {
   const trimmed = raw?.trim();
@@ -31,19 +34,192 @@ function normalizeHttpUrl(raw: string | undefined, name: string): string {
   return trimmed.replace(/\/+$/, "");
 }
 
-function readOptionalApiUrl(raw: string | undefined): string {
+function normalizePublicApiBase(raw: string, name: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/")) {
+    const normalized = trimmed.replace(/\/+$/, "");
+    return normalized || "/";
+  }
+  return normalizeHttpUrl(trimmed, name);
+}
+
+function isLocalhostUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return LOCALHOST_HOSTNAMES.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function normalizeOrigin(raw: string | undefined): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) {
+    return undefined;
+  }
+  try {
+    const candidate = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    return new URL(candidate).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function isVercelRuntime(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_VERCEL_ENV?.trim() ||
+      process.env.VERCEL?.trim() ||
+      process.env.VERCEL_URL?.trim() ||
+      process.env.NEXT_PUBLIC_VERCEL_URL?.trim()
+  );
+}
+
+function isProductionRuntime(): boolean {
+  return (
+    process.env.NODE_ENV === "production" ||
+    process.env.NEXT_PUBLIC_VERCEL_ENV?.trim() === "production" ||
+    process.env.VERCEL_ENV?.trim() === "production"
+  );
+}
+
+function isLocalBrowserHost(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  return LOCALHOST_HOSTNAMES.has(window.location.hostname.toLowerCase());
+}
+
+function resolveServerOrigin(): string | undefined {
+  // Prefer per-deployment VERCEL_URL so Preview deployments hit their own API deployment.
+  const vercelHosts = [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.NEXT_PUBLIC_VERCEL_URL,
+  ];
+  for (const host of vercelHosts) {
+    const origin = normalizeOrigin(host);
+    if (origin) {
+      return origin;
+    }
+  }
+
+  const siteOrigin = normalizeOrigin(process.env.NEXT_PUBLIC_SITE_URL);
+  if (siteOrigin && (!isProductionRuntime() || !isLocalhostUrl(siteOrigin))) {
+    return siteOrigin;
+  }
+
+  return undefined;
+}
+
+function readBrowserApiBaseUrl(): string {
+  const raw = process.env.NEXT_PUBLIC_API_URL?.trim();
+  const disallowLocalhost =
+    isProductionRuntime() || isVercelRuntime() || !isLocalBrowserHost();
+
+  if (raw) {
+    const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
+    if (normalized.startsWith("/")) {
+      return normalized;
+    }
+    if (disallowLocalhost && isLocalhostUrl(normalized)) {
+      return SAME_ORIGIN_API_PREFIX;
+    }
+    return normalized;
+  }
+
+  if (disallowLocalhost) {
+    return SAME_ORIGIN_API_PREFIX;
+  }
+
+  return DEFAULT_LOCAL_API_URL;
+}
+
+function readServerApiBaseUrl(): string {
+  const raw = process.env.NEXT_PUBLIC_API_URL?.trim();
+  const productionOrVercel = isProductionRuntime() || isVercelRuntime();
+
+  let relativePrefix = SAME_ORIGIN_API_PREFIX;
+  if (raw) {
+    const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
+    if (!normalized.startsWith("/")) {
+      if (!productionOrVercel || !isLocalhostUrl(normalized)) {
+        return normalized;
+      }
+    } else {
+      relativePrefix = normalized;
+    }
+  }
+
+  const backendOriginRaw = process.env.BACKEND_API_ORIGIN?.trim();
+  if (backendOriginRaw) {
+    const normalizedBackendOrigin = normalizeHttpUrl(backendOriginRaw, "BACKEND_API_ORIGIN");
+    const backendOrigin = new URL(normalizedBackendOrigin).origin;
+    if (!productionOrVercel || !isLocalhostUrl(backendOrigin)) {
+      return relativePrefix === "/" ? backendOrigin : `${backendOrigin}${relativePrefix}`;
+    }
+  }
+
+  const serverOrigin = resolveServerOrigin();
+  if (serverOrigin) {
+    return relativePrefix === "/"
+      ? serverOrigin
+      : `${serverOrigin}${relativePrefix}`;
+  }
+
+  if (!productionOrVercel) {
     return DEFAULT_LOCAL_API_URL;
   }
-  return normalizeHttpUrl(trimmed, "NEXT_PUBLIC_API_URL");
+
+  throw new Error(
+    "Cannot resolve an absolute server-side API URL in production or Vercel without VERCEL_URL, NEXT_PUBLIC_SITE_URL, or a non-localhost NEXT_PUBLIC_API_URL"
+  );
 }
 
 /**
- * Returns the normalized NestJS API base URL (without trailing slash).
+ * Returns the normalized NestJS API base URL (relative `/api/v1` in deployed browsers;
+ * absolute URL with `https://` origin in server-side Node.js fetches).
  */
 export function getApiBaseUrl(): string {
-  return readOptionalApiUrl(process.env.NEXT_PUBLIC_API_URL);
+  if (typeof window !== "undefined") {
+    return readBrowserApiBaseUrl();
+  }
+  return readServerApiBaseUrl();
+}
+
+/**
+ * Builds the complete request URL for `apiClient` across both browser (relative `/api/v1/...`)
+ * and server-side Node.js contexts (absolute URL).
+ */
+export function resolveApiRequestUrl(
+  path: string,
+  query?: Record<string, string | number | boolean | undefined | null>
+): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const baseUrl = getApiBaseUrl();
+
+  const searchParams = new URLSearchParams();
+  if (query) {
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== null && value !== "") {
+        searchParams.set(key, String(value));
+      }
+    }
+  }
+  const queryString = searchParams.toString();
+
+  if (baseUrl.startsWith("/")) {
+    const joined = baseUrl === "/" ? normalizedPath : `${baseUrl}${normalizedPath}`;
+    return queryString ? `${joined}?${queryString}` : joined;
+  }
+
+  const url = new URL(`${baseUrl}${normalizedPath}`);
+  if (queryString) {
+    url.search = queryString;
+  }
+  return url.toString();
 }
 
 /**
@@ -65,10 +241,28 @@ export function isSupabaseEnvConfigured(): boolean {
 
 /**
  * Validates and returns all required public frontend environment values.
- * Throws a descriptive error (without exposing secret values) when misconfigured.
+ * Safe during builds and middleware where an internal server origin is unnecessary.
  */
 export function getPublicEnv(): PublicFrontendEnv {
-  const apiUrl = getApiBaseUrl();
+  let apiUrl = SAME_ORIGIN_API_PREFIX;
+  if (typeof window !== "undefined") {
+    apiUrl = readBrowserApiBaseUrl();
+  } else {
+    const raw = process.env.NEXT_PUBLIC_API_URL?.trim();
+    if (raw) {
+      const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
+      if (
+        normalized.startsWith("/") ||
+        !isProductionRuntime() ||
+        !isLocalhostUrl(normalized)
+      ) {
+        apiUrl = normalized;
+      }
+    } else if (!isProductionRuntime() && !isVercelRuntime()) {
+      apiUrl = DEFAULT_LOCAL_API_URL;
+    }
+  }
+
   const supabaseUrl = normalizeHttpUrl(
     process.env.NEXT_PUBLIC_SUPABASE_URL,
     "NEXT_PUBLIC_SUPABASE_URL"
