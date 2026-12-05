@@ -24,13 +24,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'pnpm'
 
-      - name: Install API dependencies
-        run: npm install
+      - name: Install API dependencies (frozen lockfile)
+        working-directory: ../..
+        run: pnpm install --frozen-lockfile --filter @storeside/api
 
       - name: Generate Prisma Client
         run: npm run prisma:generate
@@ -115,16 +120,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'pnpm'
 
-      - name: Install API dependencies & generate Prisma Client
+      - name: Install API dependencies (frozen lockfile)
+        working-directory: .
+        run: pnpm install --frozen-lockfile --filter @storeside/api
+
+      - name: Generate Prisma Client
         working-directory: apps/api
-        run: |
-          npm install
-          npm run prisma:generate
+        run: pnpm exec prisma generate
 
       - name: Apply Supabase test stubs and all versioned migrations to ephemeral Postgres 17
         env:
