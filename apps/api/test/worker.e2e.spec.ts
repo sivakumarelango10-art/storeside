@@ -843,7 +843,7 @@ describe('External Background Worker, Cloud Tasks Queue & Google OIDC Security (
         .expect(401);
 
       // Signed by attacker's RSA key instead of Google JWKS key
-      const forgedToken = signOidcJwt(rogueKeys.privateKey, 'google-oidc-key-1', {
+      const forgedToken = signOidcJwt(rogueKeys.privateKey, 'google-oidc-key-1', { // ggignore - ephemeral attacker key generated in-memory for negative test
         iss: 'https://accounts.google.com',
         aud: WORKER_AUDIENCE,
         email: CLOUD_TASKS_SA,
