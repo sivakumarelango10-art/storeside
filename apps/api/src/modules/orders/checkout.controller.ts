@@ -3,6 +3,7 @@ import {
   ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -43,6 +44,11 @@ export class CheckoutController {
   })
   @ApiCreatedResponse({ description: 'Placed order confirmation(s)' })
   @ApiUnauthorizedResponse({ type: ApiErrorResponseDto })
+  @ApiForbiddenResponse({
+    description:
+      'Simulated demo payments are disabled in this environment (DEMO_PAYMENTS_DISABLED)',
+    type: ApiErrorResponseDto,
+  })
   @ApiNotFoundResponse({ type: ApiErrorResponseDto })
   @ApiConflictResponse({ type: ApiErrorResponseDto })
   async submitCheckout(

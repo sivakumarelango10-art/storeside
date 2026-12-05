@@ -4,7 +4,9 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   CartStatus,
   InventoryMovementReason,
@@ -22,10 +24,12 @@ import { ERROR_CODES } from '../../common/constants/error-codes';
 import { buildPaginationMeta, PaginationMeta } from '../../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { RequestAuditMeta } from '../../common/utils/request-context';
+import { ValidatedEnv } from '../../config/env.validation';
 import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { roundMoney } from '../cart/cart.service';
 import { computeVariantStock } from '../catalog/catalog.mapper';
+import { assertDemoPaymentsEnabled, isDemoPaymentsAllowed } from '../payments/demo-payment-policy';
 import {
   PAYMENT_GATEWAY_TOKEN,
   PaymentGatewayProvider,
@@ -134,13 +138,26 @@ export class OrdersService {
     private readonly supabase: SupabaseService,
     @Inject(PAYMENT_GATEWAY_TOKEN)
     private readonly paymentGateway: PaymentGatewayProvider,
+    @Optional()
+    private readonly configService?: ConfigService<ValidatedEnv, true>,
   ) {}
+
+  private assertCheckoutPaymentPermitted(dto: SubmitCheckoutDto): void {
+    if (this.paymentGateway.isSimulatedDemo || dto.demoPaymentOutcome !== undefined) {
+      assertDemoPaymentsEnabled(this.configService);
+    }
+  }
 
   async previewCheckout(
     user: AuthenticatedUser,
     dto: CheckoutPreviewDto,
   ): Promise<CheckoutPreviewResponseDto> {
     const evaluated = await this.evaluateCustomerCarts(user.id, dto.storeId);
+    const blockingIssues = [...evaluated.blockingIssues];
+    if (this.paymentGateway.isSimulatedDemo && !isDemoPaymentsAllowed(this.configService)) {
+      blockingIssues.push('Simulated demo payments are disabled in this environment');
+    }
+
     return {
       stores: evaluated.stores,
       currency: evaluated.currency,
@@ -151,8 +168,8 @@ export class OrdersService {
       grandTotal: evaluated.grandTotal,
       freeShippingThreshold: FREE_SHIPPING_THRESHOLD_INR,
       taxRate: STANDARD_TAX_RATE,
-      canCheckout: evaluated.stores.length > 0 && evaluated.blockingIssues.length === 0,
-      blockingIssues: evaluated.blockingIssues,
+      canCheckout: evaluated.stores.length > 0 && blockingIssues.length === 0,
+      blockingIssues,
       isSimulatedDemo: this.paymentGateway.isSimulatedDemo,
       demoDisclaimer: DEMO_DISCLAIMER,
     };
@@ -163,6 +180,8 @@ export class OrdersService {
     dto: SubmitCheckoutDto,
     auditMeta?: RequestAuditMeta,
   ): Promise<CheckoutSubmitResponseDto> {
+    this.assertCheckoutPaymentPermitted(dto);
+
     const existingOrders = await this.findOrdersByIdempotencyKey(user.id, dto.idempotencyKey);
     if (existingOrders.length > 0) {
       return this.buildCheckoutSubmitResponse(existingOrders, true);
@@ -185,7 +204,7 @@ export class OrdersService {
       });
     }
 
-    if (dto.demoPaymentOutcome === 'failed') {
+    if (this.paymentGateway.isSimulatedDemo && dto.demoPaymentOutcome === 'failed') {
       await this.paymentGateway.initiatePayment({
         orderId: 'preflight',
         storeId: preflight.stores[0]!.storeId,
@@ -367,7 +386,9 @@ export class OrdersService {
             amount: totals.grandTotal,
             currency: cart.store.defaultCurrency,
             idempotencyKey: sessionIdemKey,
-            outcome: dto.demoPaymentOutcome ?? 'successful',
+            ...(this.paymentGateway.isSimulatedDemo
+              ? { outcome: dto.demoPaymentOutcome ?? 'successful' }
+              : {}),
           });
 
           const initialOrderStatus =

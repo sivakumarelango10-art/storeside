@@ -1,3 +1,4 @@
+import { ConfigService } from '@nestjs/config';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import {
   InventoryMovementReason,
@@ -13,6 +14,7 @@ import { randomUUID } from 'crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ERROR_CODES } from '../../src/common/constants/error-codes';
 import { AuthenticatedUser } from '../../src/common/interfaces/authenticated-user.interface';
+import { ValidatedEnv } from '../../src/config/env.validation';
 import { PrismaService } from '../../src/database/prisma.service';
 import { AddressesService } from '../../src/modules/addresses/addresses.service';
 import { AuditService } from '../../src/modules/audit/audit.service';
@@ -66,7 +68,14 @@ describe('Phase 4: Live PostgreSQL 17 Persistent Cart, Addresses, Orders & Refun
     const auditA = new AuditService(prismaA);
     const auditB = new AuditService(prismaB);
     const supabaseStub = createSupabaseMediaStub();
-    const gateway = new DemoPaymentGatewayService();
+    const demoTestConfig = {
+      get: (key: string) => {
+        if (key === 'NODE_ENV') return 'staging';
+        if (key === 'DEMO_PAYMENTS_ENABLED') return true;
+        return undefined;
+      },
+    } as unknown as ConfigService<ValidatedEnv, true>;
+    const gateway = new DemoPaymentGatewayService(demoTestConfig);
 
     const helperA = new StorefrontCustomerHelper(prismaA);
     const helperB = new StorefrontCustomerHelper(prismaB);
@@ -77,8 +86,8 @@ describe('Phase 4: Live PostgreSQL 17 Persistent Cart, Addresses, Orders & Refun
     cartServiceB = new CartService(prismaB, supabaseStub, helperB);
     inventoryServiceA = new InventoryService(prismaA, auditA);
     reservationsServiceA = new ReservationsService(prismaA, auditA);
-    ordersServiceA = new OrdersService(prismaA, auditA, supabaseStub, gateway);
-    ordersServiceB = new OrdersService(prismaB, auditB, supabaseStub, gateway);
+    ordersServiceA = new OrdersService(prismaA, auditA, supabaseStub, gateway, demoTestConfig);
+    ordersServiceB = new OrdersService(prismaB, auditB, supabaseStub, gateway, demoTestConfig);
     refundProcessorA = new RefundProcessorService(prismaA, auditA, gateway);
   });
 

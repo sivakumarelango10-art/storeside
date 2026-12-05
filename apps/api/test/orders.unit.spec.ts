@@ -1,12 +1,21 @@
+import { ConfigService } from '@nestjs/config';
 import { OrderStatus, PaymentStatus, RefundStatus } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
+import { ValidatedEnv } from '../src/config/env.validation';
 import { DemoPaymentGatewayService } from '../src/modules/payments/demo-payment-gateway.service';
+import { isDemoPaymentsAllowed } from '../src/modules/payments/demo-payment-policy';
 import {
   assertCustomerCanCancel,
   assertSellerTransitionAllowed,
   computeStoreOrderTotals,
   resolveDisplayPaymentState,
 } from '../src/modules/orders/order-lifecycle';
+
+function makeMockConfigService(values: Record<string, unknown>): ConfigService<ValidatedEnv, true> {
+  return {
+    get: (key: string) => values[key],
+  } as unknown as ConfigService<ValidatedEnv, true>;
+}
 
 describe('Phase 4 Orders & Payments Unit Logic', () => {
   it('computes authoritative INR totals with ₹2,000 free shipping threshold and 5% tax', () => {
@@ -97,8 +106,11 @@ describe('Phase 4 Orders & Payments Unit Logic', () => {
     expect(resolveDisplayPaymentState(PaymentStatus.failed, null)).toBe('failed');
   });
 
-  it('simulates demo gateway payment and pending-first refund lifecycle cleanly', async () => {
-    const gateway = new DemoPaymentGatewayService();
+  it('simulates demo gateway payment and pending-first refund lifecycle cleanly when enabled in staging', async () => {
+    const gateway = new DemoPaymentGatewayService(
+      makeMockConfigService({ NODE_ENV: 'staging', DEMO_PAYMENTS_ENABLED: true }),
+    );
+    expect(gateway.isEnabled()).toBe(true);
 
     const paid = await gateway.initiatePayment({
       orderId: 'o1',
@@ -138,5 +150,81 @@ describe('Phase 4 Orders & Payments Unit Logic', () => {
     const completed = await gateway.completeRefund('11111111-1111-4111-8111-111111111111');
     expect(completed.status).toBe(RefundStatus.succeeded);
     expect(completed.providerRefundId).toMatch(/^demo_rfd_/);
+  });
+
+  it('fails closed in DemoPaymentGatewayService for missing config, invalid config, disabled flag, and production', async () => {
+    const samplePayment = {
+      orderId: 'o1',
+      storeId: 's1',
+      orderNumber: 'SS-TEST-BLOCK',
+      amount: 500,
+      currency: 'INR',
+      idempotencyKey: 'idem-block',
+      outcome: 'successful' as const,
+    };
+
+    // Missing ConfigService -> disabled
+    const missingConfigGateway = new DemoPaymentGatewayService();
+    expect(missingConfigGateway.isEnabled()).toBe(false);
+    await expect(missingConfigGateway.initiatePayment(samplePayment)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'DEMO_PAYMENTS_DISABLED' }),
+    });
+
+    // Production with DEMO_PAYMENTS_ENABLED=true -> always rejected
+    const prodEnabledFlagGateway = new DemoPaymentGatewayService(
+      makeMockConfigService({ NODE_ENV: 'production', DEMO_PAYMENTS_ENABLED: true }),
+    );
+    expect(prodEnabledFlagGateway.isEnabled()).toBe(false);
+    await expect(prodEnabledFlagGateway.initiatePayment(samplePayment)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'DEMO_PAYMENTS_DISABLED' }),
+    });
+    await expect(
+      prodEnabledFlagGateway.initiateRefund({
+        orderId: 'o1',
+        paymentId: 'p1',
+        storeId: 's1',
+        amount: 500,
+        currency: 'INR',
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'DEMO_PAYMENTS_DISABLED' }),
+    });
+    await expect(
+      prodEnabledFlagGateway.completeRefund('11111111-1111-4111-8111-111111111111'),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'DEMO_PAYMENTS_DISABLED' }),
+    });
+
+    // Staging with missing flag or disabled flag -> rejected
+    const stagingMissingFlag = new DemoPaymentGatewayService(
+      makeMockConfigService({ NODE_ENV: 'staging' }),
+    );
+    expect(stagingMissingFlag.isEnabled()).toBe(false);
+    await expect(stagingMissingFlag.initiatePayment(samplePayment)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'DEMO_PAYMENTS_DISABLED' }),
+    });
+
+    const stagingDisabledFlag = new DemoPaymentGatewayService(
+      makeMockConfigService({ NODE_ENV: 'staging', DEMO_PAYMENTS_ENABLED: false }),
+    );
+    expect(stagingDisabledFlag.isEnabled()).toBe(false);
+    await expect(stagingDisabledFlag.initiatePayment(samplePayment)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'DEMO_PAYMENTS_DISABLED' }),
+    });
+
+    // Invalid NODE_ENV or invalid flag or throwing ConfigService -> fail closed
+    expect(isDemoPaymentsAllowed(undefined, { nodeEnv: 'qa', demoPaymentsEnabled: true })).toBe(
+      false,
+    );
+    expect(
+      isDemoPaymentsAllowed(undefined, { nodeEnv: 'staging', demoPaymentsEnabled: 'yes' }),
+    ).toBe(false);
+    expect(
+      isDemoPaymentsAllowed({
+        get: () => {
+          throw new Error('config unavailable');
+        },
+      }),
+    ).toBe(false);
   });
 });

@@ -126,7 +126,7 @@ jobs:
           npm install
           npm run prisma:generate
 
-      - name: Apply Supabase test stubs and migrations 0001–0014 to ephemeral Postgres 17
+      - name: Apply Supabase test stubs and all versioned migrations to ephemeral Postgres 17
         env:
           PGPASSWORD: storeside_test_password
         run: |
