@@ -162,35 +162,36 @@ export function AccountPageClient() {
       setInvitationsLoading(true);
       setStoresError(null);
 
-      const [storesResult, invitesResult] = await Promise.allSettled([
-        listMyStores(token, { page: 1, limit: 20 }, signal),
-        listMyInvitations(token, signal),
-      ]);
+      try {
+        const [storesResult, invitesResult] = await Promise.allSettled([
+          listMyStores(token, { page: 1, limit: 20 }, signal),
+          listMyInvitations(token, signal),
+        ]);
 
-      if (signal?.aborted) return;
+        if (signal?.aborted) return;
 
-      if (storesResult.status === "fulfilled") {
-        setStores(storesResult.value.items);
-        setStoresError(null);
-      } else {
-        setStoresError(getApiErrorMessage(storesResult.reason));
+        if (storesResult.status === "fulfilled") {
+          setStores(storesResult.value.items);
+          setStoresError(null);
+        } else {
+          setStoresError(getApiErrorMessage(storesResult.reason));
+        }
+
+        if (invitesResult.status === "fulfilled") {
+          setInvitations(invitesResult.value);
+        } else if (
+          !(invitesResult.reason instanceof DOMException &&
+            invitesResult.reason.name === "AbortError")
+        ) {
+          setStoresError((current) =>
+            current ??
+            `Unable to load store invitations: ${getApiErrorMessage(invitesResult.reason)}`
+          );
+        }
+      } finally {
+        setStoresLoading(false);
+        setInvitationsLoading(false);
       }
-
-      if (invitesResult.status === "fulfilled") {
-        setInvitations(invitesResult.value);
-      } else if (
-        !(invitesResult.reason instanceof DOMException &&
-          invitesResult.reason.name === "AbortError")
-      ) {
-        // Invitation failures must not hide a successfully loaded store list.
-        setStoresError((current) =>
-          current ??
-          `Unable to load store invitations: ${getApiErrorMessage(invitesResult.reason)}`
-        );
-      }
-
-      setStoresLoading(false);
-      setInvitationsLoading(false);
     },
     [getAccessToken]
   );
