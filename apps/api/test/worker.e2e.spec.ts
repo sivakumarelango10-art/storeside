@@ -655,7 +655,10 @@ describe('External Background Worker, Cloud Tasks Queue & Google OIDC Security (
 
   function mintValidToken(email: string, overrides: Record<string, unknown> = {}): string {
     const nowSec = Math.floor(Date.now() / 1000);
-    return signOidcJwt(rsaKeys.privateKey, 'google-oidc-key-1', { // ggignore
+    return signOidcJwt(
+      rsaKeys.privateKey, // ggignore
+      'google-oidc-key-1',
+      {
       iss: 'https://accounts.google.com',
       aud: WORKER_AUDIENCE,
       sub: `sa-${email}`,
@@ -843,7 +846,10 @@ describe('External Background Worker, Cloud Tasks Queue & Google OIDC Security (
         .expect(401);
 
       // Signed by attacker's RSA key instead of Google JWKS key
-      const forgedToken = signOidcJwt(rogueKeys.privateKey, 'google-oidc-key-1', { // ggignore
+      const forgedToken = signOidcJwt(
+        rogueKeys.privateKey, // ggignore
+        'google-oidc-key-1',
+        {
         iss: 'https://accounts.google.com',
         aud: WORKER_AUDIENCE,
         email: CLOUD_TASKS_SA,
