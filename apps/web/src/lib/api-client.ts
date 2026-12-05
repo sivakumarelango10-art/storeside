@@ -1,11 +1,11 @@
-import { getApiBaseUrl } from "@/lib/env";
+import { resolveApiRequestUrl } from "./env";
 import type {
   ApiEnvelope,
   ApiErrorDetail,
   ApiErrorPayload,
   PaginatedApiEnvelope,
   PaginationMeta,
-} from "@/types/api";
+} from "../types/api";
 
 export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
 
@@ -86,19 +86,7 @@ function buildUrl(
   path: string,
   query?: Record<string, string | number | boolean | undefined | null>
 ): string {
-  const baseUrl = getApiBaseUrl();
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  const url = new URL(`${baseUrl}${normalizedPath}`);
-
-  if (query) {
-    for (const [key, value] of Object.entries(query)) {
-      if (value !== undefined && value !== null && value !== "") {
-        url.searchParams.set(key, String(value));
-      }
-    }
-  }
-
-  return url.toString();
+  return resolveApiRequestUrl(path, query);
 }
 
 function isApiErrorBody(value: unknown): value is { error: ApiErrorPayload } {

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ERROR_CODES } from '../constants/error-codes';
+import { resolveClientIp } from '../utils/request-context';
 
 interface RateBucket {
   count: number;
@@ -67,7 +68,7 @@ export class RateLimitGuard implements CanActivate {
       return true;
     }
 
-    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const clientIp = resolveClientIp(req) ?? 'unknown';
     const key = `${policy.bucket}:${clientIp}`;
     const now = Date.now();
 
