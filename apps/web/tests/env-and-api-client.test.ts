@@ -138,6 +138,7 @@ test("apiClient preserves auth headers, cart token, request ID, and error parsin
   const mutableEnv = process.env as Record<string, string | undefined>;
   mutableEnv.NODE_ENV = "production";
   mutableEnv.NEXT_PUBLIC_VERCEL_ENV = "production";
+  mutableEnv.NEXT_PUBLIC_API_URL = "/api/v1";
   setBrowserHost("shop.storeside.app");
 
   const captured: Array<{ url: string; headers: Headers }> = [];
@@ -196,6 +197,7 @@ test("uses BACKEND_API_ORIGIN on server while preserving same-domain /api/v1 in 
   mutableEnv.VERCEL_ENV = "preview";
   mutableEnv.NEXT_PUBLIC_VERCEL_ENV = "preview";
   mutableEnv.VERCEL_URL = "storeside-git-dev-preview.vercel.app";
+  mutableEnv.NEXT_PUBLIC_API_URL = "/api/v1";
   mutableEnv.BACKEND_API_ORIGIN = "https://storeside-api-xyz.a.run.app/api/v1";
 
   setBrowserHost("storeside-git-dev-preview.vercel.app");
