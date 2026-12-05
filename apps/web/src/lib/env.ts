@@ -125,7 +125,9 @@ function readBrowserApiBaseUrl(): string {
       return normalized;
     }
     if (disallowLocalhost && isLocalhostUrl(normalized)) {
-      return SAME_ORIGIN_API_PREFIX;
+      throw new Error(
+        "NEXT_PUBLIC_API_URL must use a deployed API URL in production or Vercel; localhost is only valid for local development."
+      );
     }
     return normalized;
   }
