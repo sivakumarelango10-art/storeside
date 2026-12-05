@@ -75,21 +75,20 @@ test("uses local localhost:4000 API URL during local browser development", () =>
   );
 });
 
-test("uses same-domain /api/v1 in production browser and ignores localhost overrides", () => {
+test("rejects localhost API overrides in a deployed browser", () => {
   clearApiEnv();
   const mutableEnv = process.env as Record<string, string | undefined>;
   mutableEnv.NODE_ENV = "production";
   mutableEnv.NEXT_PUBLIC_API_URL = "http://localhost:4000/api/v1";
   setBrowserHost("storeside.vercel.app");
 
-  assert.equal(getApiBaseUrl(), "/api/v1");
-  assert.equal(
-    resolveApiRequestUrl("/auth/me"),
-    "/api/v1/auth/me"
+  assert.throws(
+    () => getApiBaseUrl(),
+    /NEXT_PUBLIC_API_URL must use a deployed API URL/
   );
 });
 
-test("uses same-domain /api/v1 in browser and deployment VERCEL_URL on server for preview deployments", () => {
+test("fails with an actionable configuration error when a deployed browser has no API URL", () => {
   clearApiEnv();
   const mutableEnv = process.env as Record<string, string | undefined>;
   mutableEnv.NODE_ENV = "production";
@@ -97,20 +96,38 @@ test("uses same-domain /api/v1 in browser and deployment VERCEL_URL on server fo
   mutableEnv.VERCEL_ENV = "preview";
   mutableEnv.NEXT_PUBLIC_VERCEL_ENV = "preview";
   mutableEnv.VERCEL_URL = "storeside-git-dev-preview.vercel.app";
-  mutableEnv.VERCEL_PROJECT_PRODUCTION_URL = "storeside.vercel.app";
 
   setBrowserHost("storeside-git-dev-preview.vercel.app");
-  assert.equal(getApiBaseUrl(), "/api/v1");
-  assert.equal(resolveApiRequestUrl("/cart"), "/api/v1/cart");
+  assert.throws(
+    () => getApiBaseUrl(),
+    /Missing required public environment variable: NEXT_PUBLIC_API_URL/
+  );
 
   delete (globalThis as { window?: unknown }).window;
-  assert.equal(
-    getApiBaseUrl(),
-    "https://storeside-git-dev-preview.vercel.app/api/v1"
+  assert.throws(
+    () => getPublicEnv(),
+    /Missing required public environment variable: NEXT_PUBLIC_API_URL/
   );
-  assert.equal(
-    resolveApiRequestUrl("/storefront/stores", { limit: 10 }),
-    "https://storeside-git-dev-preview.vercel.app/api/v1/storefront/stores?limit=10"
+});
+
+test("rejects localhost API URLs in deployed server and public environment config", () => {
+  clearApiEnv();
+  const mutableEnv = process.env as Record<string, string | undefined>;
+  mutableEnv.NODE_ENV = "production";
+  mutableEnv.VERCEL = "1";
+  mutableEnv.VERCEL_URL = "storeside-one.vercel.app";
+  mutableEnv.NEXT_PUBLIC_API_URL = "http://localhost:4000/api/v1";
+  mutableEnv.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+  mutableEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
+
+  delete (globalThis as { window?: unknown }).window;
+  assert.throws(
+    () => getApiBaseUrl(),
+    /NEXT_PUBLIC_API_URL must use a deployed API URL/
+  );
+  assert.throws(
+    () => getPublicEnv(),
+    /NEXT_PUBLIC_API_URL must use a deployed API URL/
   );
 });
 
@@ -142,6 +159,7 @@ test("apiClient preserves auth headers, cart token, request ID, and error parsin
   const mutableEnv = process.env as Record<string, string | undefined>;
   mutableEnv.NODE_ENV = "production";
   mutableEnv.NEXT_PUBLIC_VERCEL_ENV = "production";
+  mutableEnv.NEXT_PUBLIC_API_URL = "/api/v1";
   setBrowserHost("shop.storeside.app");
 
   const captured: Array<{ url: string; headers: Headers }> = [];
@@ -200,6 +218,7 @@ test("uses BACKEND_API_ORIGIN on server while preserving same-domain /api/v1 in 
   mutableEnv.VERCEL_ENV = "preview";
   mutableEnv.NEXT_PUBLIC_VERCEL_ENV = "preview";
   mutableEnv.VERCEL_URL = "storeside-git-dev-preview.vercel.app";
+  mutableEnv.NEXT_PUBLIC_API_URL = "/api/v1";
   mutableEnv.BACKEND_API_ORIGIN = "https://storeside-api-xyz.a.run.app/api/v1";
 
   setBrowserHost("storeside-git-dev-preview.vercel.app");
