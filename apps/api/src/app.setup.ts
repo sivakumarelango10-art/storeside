@@ -40,11 +40,17 @@ export function configureApp(app: INestApplication): OpenAPIObject | null {
   const configService = app.get(ConfigService<ValidatedEnv, true>);
   const corsOrigins = configService.get('CORS_ORIGINS', { infer: true });
   const swaggerEnabled = configService.get('SWAGGER_ENABLED', { infer: true });
+  const trustProxyHops = configService.get('TRUST_PROXY_HOPS', { infer: true });
+
+  const httpAdapter = app.getHttpAdapter();
+  const expressApp = httpAdapter?.getInstance?.() as
+    { set?: (setting: string, val: unknown) => unknown } | undefined;
+  expressApp?.set?.('trust proxy', trustProxyHops > 0 ? trustProxyHops : false);
 
   app.use(helmet());
   app.enableCors({
     origin: corsOrigins.length > 0 ? corsOrigins : false,
-    credentials: true,
+    credentials: false,
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
       'Content-Type',
@@ -55,6 +61,7 @@ export function configureApp(app: INestApplication): OpenAPIObject | null {
       'idempotency-key',
     ],
     exposedHeaders: ['x-request-id'],
+    maxAge: 86400,
   });
 
   app.setGlobalPrefix(API_GLOBAL_PREFIX);

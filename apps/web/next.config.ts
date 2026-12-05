@@ -26,6 +26,39 @@ const nextConfig: NextConfig = {
       },
     ],
   },
+  async rewrites() {
+    const rawOrigin = process.env.BACKEND_API_ORIGIN?.trim();
+    if (!rawOrigin) {
+      return [];
+    }
+    try {
+      const parsed = new URL(rawOrigin);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return [];
+      }
+      const isProdOrVercel =
+        process.env.NODE_ENV === "production" ||
+        Boolean(process.env.VERCEL?.trim());
+      const hostname = parsed.hostname.toLowerCase();
+      if (
+        isProdOrVercel &&
+        (hostname === "localhost" ||
+          hostname === "127.0.0.1" ||
+          hostname === "::1" ||
+          hostname === "[::1]")
+      ) {
+        return [];
+      }
+      return [
+        {
+          source: "/api/:path*",
+          destination: `${parsed.origin}/api/:path*`,
+        },
+      ];
+    } catch {
+      return [];
+    }
+  },
   turbopack: {
     rules: {
       "*.css": {

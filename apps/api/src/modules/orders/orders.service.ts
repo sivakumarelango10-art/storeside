@@ -27,6 +27,7 @@ import { RequestAuditMeta } from '../../common/utils/request-context';
 import { ValidatedEnv } from '../../config/env.validation';
 import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { BackgroundQueueService } from '../background-queue/background-queue.service';
 import { roundMoney } from '../cart/cart.service';
 import { computeVariantStock } from '../catalog/catalog.mapper';
 import { assertDemoPaymentsEnabled, isDemoPaymentsAllowed } from '../payments/demo-payment-policy';
@@ -37,6 +38,7 @@ import {
 import {
   DEFAULT_DEMO_REFUND_DELAY_MS,
   DEMO_REFUND_OUTBOX_EVENT,
+  DemoRefundOutboxPayload,
 } from '../payments/refund-processor.service';
 import { SupabaseService } from '../supabase/supabase.service';
 import {
@@ -140,6 +142,8 @@ export class OrdersService {
     private readonly paymentGateway: PaymentGatewayProvider,
     @Optional()
     private readonly configService?: ConfigService<ValidatedEnv, true>,
+    @Optional()
+    private readonly backgroundQueue?: BackgroundQueueService,
   ) {}
 
   private assertCheckoutPaymentPermitted(dto: SubmitCheckoutDto): void {
@@ -894,12 +898,19 @@ export class OrdersService {
     reason: string;
     auditMeta?: RequestAuditMeta;
   }): Promise<RawOrderWithRelations> {
-    const refundDelayMs = Math.max(
-      0,
-      Number(process.env['DEMO_REFUND_DELAY_MS'] ?? DEFAULT_DEMO_REFUND_DELAY_MS),
-    );
+    const rawDelayEnv = process.env['DEMO_REFUND_DELAY_MS']?.trim();
+    const parsedDelayEnv = rawDelayEnv ? Number(rawDelayEnv) : NaN;
+    const refundDelayMs =
+      Number.isFinite(parsedDelayEnv) && parsedDelayEnv >= 0
+        ? parsedDelayEnv
+        : DEFAULT_DEMO_REFUND_DELAY_MS;
 
-    return this.prisma.$transaction(async (tx) => {
+    const pendingRefundRef: {
+      outbox: { outboxEventId: string; payload: DemoRefundOutboxPayload } | null;
+    } = { outbox: null };
+
+    const cancelledOrder = await this.prisma.$transaction(async (tx) => {
+      pendingRefundRef.outbox = null;
       const order = await tx.order.findFirst({
         where: {
           id: params.orderId,
@@ -1055,21 +1066,33 @@ export class OrdersService {
         });
 
         const processAfter = new Date(Date.now() + refundDelayMs).toISOString();
-        await tx.outboxEvent.create({
+        const outboxPayload: DemoRefundOutboxPayload = {
+          orderId: order.id,
+          paymentId: primaryPayment.id,
+          refundId: refund.id,
+          storeId: order.storeId,
+          processAfter,
+          dispatch: {
+            status: 'pending_dispatch',
+            taskName: null,
+            dispatchedAt: null,
+            attempts: 0,
+            lastError: null,
+          },
+        };
+        const createdOutbox = await tx.outboxEvent.create({
           data: {
             storeId: order.storeId,
             aggregateType: 'refund',
             aggregateId: refund.id,
             eventType: DEMO_REFUND_OUTBOX_EVENT,
-            payload: {
-              orderId: order.id,
-              paymentId: primaryPayment.id,
-              refundId: refund.id,
-              storeId: order.storeId,
-              processAfter,
-            },
+            payload: outboxPayload as unknown as Prisma.InputJsonValue,
           },
         });
+        pendingRefundRef.outbox = {
+          outboxEventId: createdOutbox.id,
+          payload: outboxPayload,
+        };
       }
 
       await this.auditService.record(
@@ -1096,6 +1119,12 @@ export class OrdersService {
         include: ORDER_DETAIL_INCLUDE,
       });
     });
+
+    if (pendingRefundRef.outbox && this.backgroundQueue) {
+      await this.backgroundQueue.dispatchDemoRefundAfterCommit(pendingRefundRef.outbox);
+    }
+
+    return cancelledOrder;
   }
 
   private async lockInventoryRowsIfSupported(
