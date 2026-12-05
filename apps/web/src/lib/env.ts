@@ -251,31 +251,11 @@ export function isSupabaseEnvConfigured(): boolean {
  * Safe during builds and middleware where an internal server origin is unnecessary.
  */
 export function getPublicEnv(): PublicFrontendEnv {
-  let apiUrl = SAME_ORIGIN_API_PREFIX;
-  if (typeof window !== "undefined") {
-    apiUrl = readBrowserApiBaseUrl();
-  } else {
-    const raw = process.env.NEXT_PUBLIC_API_URL?.trim();
-    if (raw) {
-      const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
-      if (
-        !normalized.startsWith("/") &&
-        (isProductionRuntime() || isVercelRuntime()) &&
-        isLocalhostUrl(normalized)
-      ) {
-        throw new Error(
-          "NEXT_PUBLIC_API_URL must use a deployed API URL in production or Vercel; localhost is only valid for local development."
-        );
-      }
-      apiUrl = normalized;
-    } else if (isProductionRuntime() || isVercelRuntime()) {
-      throw new Error(
-        "Missing required public environment variable: NEXT_PUBLIC_API_URL. Configure the deployed StoreSide API base URL ending in /api/v1."
-      );
-    } else {
-      apiUrl = DEFAULT_LOCAL_API_URL;
-    }
-  }
+  // This helper is also used while rendering the application shell to create
+  // Supabase clients. API availability must never prevent the storefront from
+  // rendering. Validate the API URL only when an API request is actually made
+  // through getApiBaseUrl()/resolveApiRequestUrl().
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL?.trim() || SAME_ORIGIN_API_PREFIX;
 
   const supabaseUrl = normalizeHttpUrl(
     process.env.NEXT_PUBLIC_SUPABASE_URL,
