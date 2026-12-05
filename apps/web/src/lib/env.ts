@@ -125,16 +125,14 @@ function readBrowserApiBaseUrl(): string {
       return normalized;
     }
     if (disallowLocalhost && isLocalhostUrl(normalized)) {
-      throw new Error(
-        "NEXT_PUBLIC_API_URL must use a deployed API URL in production or Vercel; localhost is only valid for local development."
-      );
+      return SAME_ORIGIN_API_PREFIX;
     }
     return normalized;
   }
 
   if (disallowLocalhost) {
     throw new Error(
-      "Missing required public environment variable: NEXT_PUBLIC_API_URL. Configure it with the deployed StoreSide API base URL ending in /api/v1, or explicitly set /api/v1 when a same-origin API rewrite is configured."
+      "Missing required public environment variable: NEXT_PUBLIC_API_URL. Configure the deployed Storeside API base URL ending in /api/v1."
     );
   }
 
@@ -149,12 +147,9 @@ function readServerApiBaseUrl(): string {
   if (raw) {
     const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
     if (!normalized.startsWith("/")) {
-      if (productionOrVercel && isLocalhostUrl(normalized)) {
-        throw new Error(
-          "NEXT_PUBLIC_API_URL must use a deployed API URL in production or Vercel; localhost is only valid for local development."
-        );
+      if (!productionOrVercel || !isLocalhostUrl(normalized)) {
+        return normalized;
       }
-      return normalized;
     } else {
       relativePrefix = normalized;
     }
@@ -186,8 +181,8 @@ function readServerApiBaseUrl(): string {
 }
 
 /**
- * Returns the normalized NestJS API base URL (relative `/api/v1` in deployed browsers;
- * absolute URL with `https://` origin in server-side Node.js fetches).
+ * Returns the normalized NestJS API base URL. Local development may use a relative
+ * fallback, but deployed browsers must be configured with the explicit public API URL.
  */
 export function getApiBaseUrl(): string {
   if (typeof window !== "undefined") {
@@ -259,20 +254,13 @@ export function getPublicEnv(): PublicFrontendEnv {
     if (raw) {
       const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
       if (
-        !normalized.startsWith("/") &&
-        (isProductionRuntime() || isVercelRuntime()) &&
-        isLocalhostUrl(normalized)
+        normalized.startsWith("/") ||
+        !isProductionRuntime() ||
+        !isLocalhostUrl(normalized)
       ) {
-        throw new Error(
-          "NEXT_PUBLIC_API_URL must use a deployed API URL in production or Vercel; localhost is only valid for local development."
-        );
+        apiUrl = normalized;
       }
-      apiUrl = normalized;
-    } else if (isProductionRuntime() || isVercelRuntime()) {
-      throw new Error(
-        "Missing required public environment variable: NEXT_PUBLIC_API_URL. Configure the deployed StoreSide API base URL ending in /api/v1."
-      );
-    } else {
+    } else if (!isProductionRuntime() && !isVercelRuntime()) {
       apiUrl = DEFAULT_LOCAL_API_URL;
     }
   }
