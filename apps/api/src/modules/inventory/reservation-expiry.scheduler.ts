@@ -34,7 +34,7 @@ export class ReservationExpiryScheduler implements OnApplicationBootstrap, OnMod
     try {
       const enabled = this.configService.get('RESERVATION_EXPIRY_ENABLED', { infer: true });
       if (!enabled) {
-        this.logger.log('Reservation expiry scheduler disabled by configuration');
+        this.logger.log('Reservation expiry interval polling disabled by configuration');
         return;
       }
 

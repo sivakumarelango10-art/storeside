@@ -645,8 +645,11 @@ function createInMemoryPhase4Prisma() {
         },
       },
       outboxEvent: {
+        findUnique: async ({ where }: { where: { id: string } }) =>
+          state.outboxEvents.get(where.id) ?? null,
         findMany: async ({ where }: { where: Record<string, unknown> }) =>
           Array.from(state.outboxEvents.values()).filter((e) => {
+            if (where['id'] && e['id'] !== where['id']) return false;
             if (where['aggregateType'] && e['aggregateType'] !== where['aggregateType'])
               return false;
             if (where['eventType'] && e['eventType'] !== where['eventType']) return false;
@@ -682,6 +685,28 @@ function createInMemoryPhase4Prisma() {
           const next = { ...cur, ...data };
           state.outboxEvents.set(where.id, next);
           return next;
+        },
+        updateMany: async ({
+          where,
+          data,
+        }: {
+          where: Record<string, unknown>;
+          data: Record<string, unknown>;
+        }) => {
+          let count = 0;
+          for (const [id, evt] of state.outboxEvents.entries()) {
+            if (where['id'] && evt['id'] !== where['id']) continue;
+            if (
+              'processedAt' in where &&
+              where['processedAt'] === null &&
+              evt['processedAt'] !== null
+            ) {
+              continue;
+            }
+            state.outboxEvents.set(id, { ...evt, ...data });
+            count += 1;
+          }
+          return { count };
         },
       },
       auditLog: {
@@ -1335,6 +1360,13 @@ describe('P0 Demo Payment Server-Side Gate E2E', () => {
         SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
         SUPABASE_SECRET_KEY: 'sb_secret_test',
         SUPABASE_JWKS_URL: 'https://example.supabase.co/auth/v1/.well-known/jwks.json',
+        GOOGLE_CLOUD_PROJECT_ID: 'storeside-prod',
+        GOOGLE_CLOUD_LOCATION: 'us-central1',
+        GOOGLE_CLOUD_TASKS_QUEUE: 'storeside-refund-queue',
+        WORKER_BASE_URL: 'https://storeside-worker-abc-uc.a.run.app',
+        WORKER_OIDC_AUDIENCE: 'https://storeside-worker-abc-uc.a.run.app',
+        GOOGLE_CLOUD_TASKS_SERVICE_ACCOUNT:
+          'storeside-tasks@storeside-prod.iam.gserviceaccount.com',
       },
       mockPrisma,
       tokenUsers,
