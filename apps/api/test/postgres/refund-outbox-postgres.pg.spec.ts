@@ -123,38 +123,42 @@ describe('Module 6: Live PostgreSQL Outbox Locking, Refund Uniqueness & Rollback
     );
   });
 
+  const TRUNCATE_SQL = `TRUNCATE TABLE
+    public.outbox_events,
+    public.webhook_events,
+    public.payment_events,
+    public.refunds,
+    public.payments,
+    public.order_status_history,
+    public.order_items,
+    public.orders,
+    public.stock_reservations,
+    public.stock_reservation_groups,
+    public.inventory_movements,
+    public.inventory_items,
+    public.checkout_sessions,
+    public.carts,
+    public.customers,
+    public.product_variants,
+    public.products,
+    public.store_members,
+    public.stores,
+    public.users,
+    public.audit_logs,
+    auth.users
+  RESTART IDENTITY CASCADE`;
+
   beforeEach(async () => {
     delete process.env['DEMO_REFUND_DELAY_MS'];
     queueProviderA.clear();
-    await connA.$executeRawUnsafe(
-      `TRUNCATE TABLE
-        public.outbox_events,
-        public.payment_events,
-        public.refunds,
-        public.payments,
-        public.order_status_history,
-        public.order_items,
-        public.orders,
-        public.stock_reservations,
-        public.stock_reservation_groups,
-        public.inventory_movements,
-        public.inventory_items,
-        public.checkout_sessions,
-        public.carts,
-        public.customers,
-        public.product_variants,
-        public.products,
-        public.store_members,
-        public.stores,
-        public.users,
-        public.audit_logs,
-        auth.users
-      RESTART IDENTITY CASCADE`,
-    );
+    await connA.$executeRawUnsafe(TRUNCATE_SQL);
   });
 
   afterAll(async () => {
     delete process.env['DEMO_REFUND_DELAY_MS'];
+    if (connA) {
+      await connA.$executeRawUnsafe(TRUNCATE_SQL);
+    }
     await Promise.all([connA?.$disconnect(), connB?.$disconnect()]);
   });
 
@@ -241,12 +245,42 @@ describe('Module 6: Live PostgreSQL Outbox Locking, Refund Uniqueness & Rollback
       },
     });
 
+    const cartId = randomUUID();
+    const sessionId = randomUUID();
+
+    await connA.cart.create({
+      data: {
+        id: cartId,
+        storeId,
+        customerId: customer.id,
+        currency: 'INR',
+      },
+    });
+
+    await connA.checkoutSession.create({
+      data: {
+        id: sessionId,
+        storeId,
+        cartId,
+        userId: customerUserId,
+        customerId: customer.id,
+        subtotal: new Prisma.Decimal('1000.00'),
+        discountTotal: new Prisma.Decimal('0.00'),
+        taxTotal: new Prisma.Decimal('50.00'),
+        shippingTotal: new Prisma.Decimal('99.00'),
+        grandTotal: new Prisma.Decimal('1149.00'),
+        currency: 'INR',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+
     await connA.order.create({
       data: {
         id: orderId,
         storeId,
         userId: customerUserId,
         customerId: customer.id,
+        checkoutSessionId: sessionId,
         orderNumber: `SS-PG-${suffix}`,
         status: OrderStatus.confirmed,
         paymentStatus: PaymentStatus.paid,
@@ -279,6 +313,7 @@ describe('Module 6: Live PostgreSQL Outbox Locking, Refund Uniqueness & Rollback
         id: paymentId,
         storeId,
         orderId,
+        checkoutSessionId: sessionId,
         provider: 'demo',
         providerPaymentId: `demo_pay_${suffix}`,
         idempotencyKey: `pay-key-${suffix}`,
@@ -292,6 +327,7 @@ describe('Module 6: Live PostgreSQL Outbox Locking, Refund Uniqueness & Rollback
       ownerId,
       customerUserId,
       storeId,
+      checkoutSessionId: sessionId,
       variantId,
       inventoryItemId: inventoryItem.id,
       orderId,
@@ -372,9 +408,9 @@ describe('Module 6: Live PostgreSQL Outbox Locking, Refund Uniqueness & Rollback
     expect(replayResult.outcome).toBe('already_processed');
   });
 
-  it('enforces refunds_active_order_uidx partial unique index and atomic concurrent cancellation claim', async () => {
+  it('enforces refunds_pending_order_uidx partial unique index and atomic concurrent cancellation claim', async () => {
     process.env['DEMO_REFUND_DELAY_MS'] = '60000';
-    const { customerUserId, storeId, inventoryItemId, orderId, paymentId } =
+    const { customerUserId, storeId, checkoutSessionId, inventoryItemId, orderId, paymentId } =
       await seedPaidConfirmedOrder('uniq-refund');
 
     // Race two separate Postgres connections cancelling the exact same paid order concurrently
@@ -404,19 +440,22 @@ describe('Module 6: Live PostgreSQL Outbox Locking, Refund Uniqueness & Rollback
     expect(activeRefunds).toHaveLength(1);
     expect(activeRefunds[0]!.status).toBe(RefundStatus.pending);
 
-    // Direct PostgreSQL check of refunds_active_order_uidx partial unique constraint
+    // Direct PostgreSQL check of refunds_pending_order_uidx (and pending payment/session) partial unique constraints
     await expect(
       connA.refund.create({
         data: {
           storeId,
           orderId,
+          checkoutSessionId,
           paymentId,
+          provider: 'demo',
+          idempotencyKey: `direct-pending-dup-${orderId}`,
           amount: new Prisma.Decimal('1149.00'),
           currency: 'INR',
           status: RefundStatus.pending,
         },
       }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'P2002' });
   });
 
   it('rolls back Postgres refund transaction atomically on failure and recovers from queue outage cleanly', async () => {

@@ -528,7 +528,8 @@ model UserAddress {
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user                     User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  savedForCheckoutSessions CheckoutSession[] @relation("CheckoutSavedUserAddress")
 
   @@index([userId], map: "user_addresses_user_id_idx")
   @@map("user_addresses")
@@ -603,6 +604,8 @@ model CheckoutSession {
   shippingAddressSnapshot Json                  @default("{}") @map("shipping_address_snapshot") @db.JsonB
   billingAddress          Json?                 @map("billing_address") @db.JsonB
   notes                   String?
+  saveShippingAddress     Boolean               @default(false) @map("save_shipping_address")
+  savedUserAddressId      String?               @map("saved_user_address_id") @db.Uuid
   expiresAt               DateTime              @map("expires_at") @db.Timestamptz(6)
   createdAt               DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt               DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -613,9 +616,12 @@ model CheckoutSession {
   user                   User?                   @relation(fields: [userId], references: [id], onDelete: SetNull)
   coupon                 Coupon?                 @relation(fields: [couponId], references: [id], onDelete: SetNull)
   shippingAddressRef     CustomerAddress?        @relation("CheckoutShippingAddress", fields: [shippingAddressId], references: [id], onDelete: SetNull)
+  savedUserAddress       UserAddress?            @relation("CheckoutSavedUserAddress", fields: [savedUserAddressId], references: [id], onDelete: SetNull)
   stockReservationGroups StockReservationGroup[]
   stockReservations      StockReservation[]
   orders                 Order[]
+  payments               Payment[]
+  refunds                Refund[]
 
   @@index([storeId], map: "checkout_sessions_store_id_idx")
   @@index([cartId], map: "checkout_sessions_cart_id_idx")
@@ -623,6 +629,7 @@ model CheckoutSession {
   @@index([userId], map: "checkout_sessions_user_id_idx")
   @@index([couponId], map: "checkout_sessions_coupon_id_idx")
   @@index([shippingAddressId], map: "checkout_sessions_shipping_address_id_idx")
+  @@index([savedUserAddressId], map: "checkout_sessions_saved_user_address_id_idx")
   @@map("checkout_sessions")
 }
 
@@ -800,26 +807,32 @@ model OrderAddress {
 // ============================================================================
 
 model Payment {
-  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  storeId           String        @map("store_id") @db.Uuid
-  orderId           String        @map("order_id") @db.Uuid
-  provider          String
-  providerPaymentId String?       @map("provider_payment_id")
-  idempotencyKey    String        @unique(map: "payments_idempotency_unique") @map("idempotency_key")
-  amount            Decimal       @db.Decimal(12, 2)
-  currency          String        @default("INR")
-  status            PaymentStatus @default(pending)
-  rawMetadata       Json          @default("{}") @map("raw_metadata") @db.JsonB
-  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                     String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId                String        @map("store_id") @db.Uuid
+  orderId                String?       @map("order_id") @db.Uuid
+  checkoutSessionId      String?       @map("checkout_session_id") @db.Uuid
+  provider               String
+  providerPaymentId      String?       @map("provider_payment_id")
+  idempotencyKey         String        @unique(map: "payments_idempotency_unique") @map("idempotency_key")
+  amount                 Decimal       @db.Decimal(12, 2)
+  verifiedCapturedAmount Decimal?      @map("verified_captured_amount") @db.Decimal(12, 2)
+  verifiedCaptureSource  String?       @map("verified_capture_source")
+  verifiedCapturedAt     DateTime?     @map("verified_captured_at") @db.Timestamptz(6)
+  currency               String        @default("INR")
+  status                 PaymentStatus @default(pending)
+  rawMetadata            Json          @default("{}") @map("raw_metadata") @db.JsonB
+  createdAt              DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  store   Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  order   Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  events  PaymentEvent[]
-  refunds Refund[]
+  store           Store            @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  order           Order?           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  checkoutSession CheckoutSession? @relation(fields: [checkoutSessionId], references: [id], onDelete: Restrict)
+  events          PaymentEvent[]
+  refunds         Refund[]
 
   @@index([storeId], map: "payments_store_id_idx")
   @@index([orderId], map: "payments_order_id_idx")
+  @@index([checkoutSessionId], map: "payments_checkout_session_id_idx")
   @@map("payments")
 }
 
@@ -841,28 +854,34 @@ model PaymentEvent {
 }
 
 model Refund {
-  id               String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  storeId          String       @map("store_id") @db.Uuid
-  orderId          String       @map("order_id") @db.Uuid
-  paymentId        String       @map("payment_id") @db.Uuid
-  providerRefundId String?      @map("provider_refund_id")
-  amount           Decimal      @db.Decimal(12, 2)
-  currency         String       @default("INR")
-  reason           String?
-  status           RefundStatus @default(pending)
-  createdById      String?      @map("created_by") @db.Uuid
-  completedAt      DateTime?    @map("completed_at") @db.Timestamptz(6)
-  failureReason    String?      @map("failure_reason")
-  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                   String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId              String       @map("store_id") @db.Uuid
+  orderId              String?      @map("order_id") @db.Uuid
+  checkoutSessionId    String?      @map("checkout_session_id") @db.Uuid
+  paymentId            String       @map("payment_id") @db.Uuid
+  provider             String
+  providerRefundId     String?      @map("provider_refund_id")
+  idempotencyKey       String?      @map("idempotency_key")
+  providerAttemptState String?      @map("provider_attempt_state")
+  amount               Decimal      @db.Decimal(12, 2)
+  currency             String       @default("INR")
+  reason               String?
+  status               RefundStatus @default(pending)
+  createdById          String?      @map("created_by") @db.Uuid
+  completedAt          DateTime?    @map("completed_at") @db.Timestamptz(6)
+  failureReason        String?      @map("failure_reason")
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  store     Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  order     Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  payment   Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
-  createdBy User?   @relation("RefundCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  store           Store            @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  order           Order?           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  checkoutSession CheckoutSession? @relation(fields: [checkoutSessionId], references: [id], onDelete: Restrict)
+  payment         Payment          @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  createdBy       User?            @relation("RefundCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([storeId], map: "refunds_store_id_idx")
   @@index([orderId], map: "refunds_order_id_idx")
+  @@index([checkoutSessionId], map: "refunds_checkout_session_id_idx")
   @@index([paymentId], map: "refunds_payment_id_idx")
   @@index([createdById], map: "refunds_created_by_idx")
   @@map("refunds")
@@ -1062,13 +1081,21 @@ model Notification {
 }
 
 model WebhookEvent {
-  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  provider    String
-  eventId     String    @map("event_id")
-  eventType   String    @map("event_type")
-  payload     Json      @default("{}") @db.JsonB
-  processedAt DateTime? @map("processed_at") @db.Timestamptz(6)
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  id                     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provider               String
+  eventId                String    @map("event_id")
+  eventType              String    @map("event_type")
+  payload                Json      @default("{}") @db.JsonB
+  signatureVerified      Boolean   @default(false) @map("signature_verified")
+  verifiedAt             DateTime? @map("verified_at") @db.Timestamptz(6)
+  verificationMethod     String?   @map("verification_method")
+  rawBodySha256          String?   @map("raw_body_sha256")
+  providerPaymentId      String?   @map("provider_payment_id")
+  providerIdempotencyKey String?   @map("provider_idempotency_key")
+  verifiedAmount         Decimal?  @map("verified_amount") @db.Decimal(12, 2)
+  verifiedCurrency       String?   @map("verified_currency")
+  processedAt            DateTime? @map("processed_at") @db.Timestamptz(6)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@unique([provider, eventId], map: "webhook_events_provider_event_unique")
   @@index([createdAt(sort: Desc)], map: "webhook_events_created_at_idx")
@@ -1076,16 +1103,22 @@ model WebhookEvent {
 }
 
 model OutboxEvent {
-  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  storeId       String?   @map("store_id") @db.Uuid
-  aggregateType String    @map("aggregate_type")
-  aggregateId   String    @map("aggregate_id") @db.Uuid
-  eventType     String    @map("event_type")
-  payload       Json      @default("{}") @db.JsonB
-  attempts      Int       @default(0)
-  lastError     String?   @map("last_error")
-  processedAt   DateTime? @map("processed_at") @db.Timestamptz(6)
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId        String?   @map("store_id") @db.Uuid
+  aggregateType  String    @map("aggregate_type")
+  aggregateId    String    @map("aggregate_id") @db.Uuid
+  eventType      String    @map("event_type")
+  payload        Json      @default("{}") @db.JsonB
+  attempts       Int       @default(0)
+  lastError      String?   @map("last_error")
+  claimedBy      String?   @map("claimed_by")
+  claimToken     String?   @map("claim_token") @db.Uuid
+  claimVersion   BigInt    @default(0) @map("claim_version") @db.BigInt
+  claimExpiresAt DateTime? @map("claim_expires_at") @db.Timestamptz(6)
+  nextAttemptAt  DateTime? @map("next_attempt_at") @db.Timestamptz(6)
+  deadLetteredAt DateTime? @map("dead_lettered_at") @db.Timestamptz(6)
+  processedAt    DateTime? @map("processed_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   store Store? @relation(fields: [storeId], references: [id], onDelete: Cascade)
 

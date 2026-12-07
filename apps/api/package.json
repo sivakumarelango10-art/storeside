@@ -25,7 +25,8 @@
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
     "openapi:export": "nest build && node dist/openapi.export.js",
-    "admin:bootstrap": "tsx src/scripts/bootstrap-first-admin.ts"
+    "admin:bootstrap": "tsx src/scripts/bootstrap-first-admin.ts",
+    "migrations:apply:verified": "tsx src/scripts/apply-migrations-with-verification.ts"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",

@@ -33,8 +33,8 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8').replace(/\r\n?/g, '\n');
   const seedSql = readFileSync(SEED_PATH, 'utf8').replace(/\r\n?/g, '\n');
 
-  it('has all 15 ordered SQL migration files', () => {
-    expect(migrations.length).toBe(15);
+  it('has all 16 ordered SQL migration files', () => {
+    expect(migrations.length).toBe(16);
     expect(migrations.map((m) => m.file)).toEqual([
       '202612020001_extensions_and_enums.sql',
       '202612020002_identity_and_tenancy.sql',
@@ -51,6 +51,7 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       '202612040013_phase4_cart_checkout_orders.sql',
       '202612040014_cart_and_checkout_enhancements.sql',
       '202612050015_rls_grant_hardening.sql',
+      '202612060016_phase2_payment_lifecycle_foundation.sql',
     ]);
   });
 
@@ -327,5 +328,54 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
     expect(rlsHardeningMigration).toContain(
       'create policy entitlements_select_admin on public.entitlements',
     );
+  });
+
+  it('enforces atomic locking, preflights, strict refund/capture invariants, SELECT-only RLS, and Prisma sync in migration 0016', () => {
+    const rawPhase2Migration =
+      migrations.find((m) => m.file === '202612060016_phase2_payment_lifecycle_foundation.sql')
+        ?.sql ?? '';
+    const phase2Migration = stripSqlComments(rawPhase2Migration)
+      .replace(/\r\n/g, '\n')
+      .toLowerCase();
+
+    expect(phase2Migration).not.toEqual('');
+    expect(phase2Migration.trimStart().startsWith('begin;')).toBe(true);
+    expect(phase2Migration.trimEnd().endsWith('commit;')).toBe(true);
+    expect(phase2Migration).not.toContain('concurrently');
+    expect(phase2Migration).toContain('pg_advisory_xact_lock');
+    expect(phase2Migration).toContain('lock table public.payments in share row exclusive mode;');
+    expect(phase2Migration).toContain('lock table public.refunds in share row exclusive mode;');
+    expect(phase2Migration).toContain(
+      'lock table public.outbox_events in share row exclusive mode;',
+    );
+    expect(phase2Migration).toContain('drop index if exists public.refunds_active_order_uidx;');
+    expect(phase2Migration).toContain('create unique index refunds_pending_order_uidx');
+    expect(phase2Migration).toContain('create unique index refunds_pending_payment_uidx');
+    expect(phase2Migration).toContain('create unique index refunds_pending_checkout_session_uidx');
+    expect(phase2Migration).toContain('create unique index refunds_provider_refund_uidx');
+    expect(phase2Migration).toContain('on public.refunds (provider, provider_refund_id)');
+    expect(phase2Migration).toContain(
+      'check (verified_captured_amount is null or verified_captured_amount > 0)',
+    );
+    expect(phase2Migration).toContain(
+      "idempotency_key is not null\n      or (status = 'pending' and provider_attempt_state = 'legacy_pending_unverified')",
+    );
+    expect(phase2Migration).not.toMatch(
+      /\bcreate\s+policy\b[\s\S]*?\bfor\s+(insert|update|delete|all)\b/,
+    );
+    expect(phase2Migration).toContain('create policy payments_select on public.payments');
+    expect(phase2Migration).toContain('create policy refunds_select on public.refunds');
+
+    // Prisma sync checks for 0016 additions
+    expect(prismaSchema).toContain(
+      'claimVersion   BigInt    @default(0) @map("claim_version") @db.BigInt',
+    );
+    expect(prismaSchema).toContain(
+      'signatureVerified      Boolean   @default(false) @map("signature_verified")',
+    );
+    expect(prismaSchema).toContain(
+      'verifiedCapturedAmount Decimal?      @map("verified_captured_amount") @db.Decimal(12, 2)',
+    );
+    expect(prismaSchema).toContain('orderId              String?      @map("order_id") @db.Uuid');
   });
 });
