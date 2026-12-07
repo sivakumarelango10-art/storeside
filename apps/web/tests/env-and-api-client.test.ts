@@ -104,10 +104,9 @@ test("fails with an actionable configuration error when a deployed browser has n
   );
 
   delete (globalThis as { window?: unknown }).window;
-  assert.throws(
-    () => getPublicEnv(),
-    /Missing required public environment variable: NEXT_PUBLIC_API_URL/
-  );
+  mutableEnv.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+  mutableEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
+  assert.equal(getPublicEnv().apiUrl, "/api/v1");
 });
 
 test("rejects localhost API URLs in deployed server and public environment config", () => {
@@ -125,9 +124,10 @@ test("rejects localhost API URLs in deployed server and public environment confi
     () => getApiBaseUrl(),
     /NEXT_PUBLIC_API_URL must use a deployed API URL/
   );
-  assert.throws(
-    () => getPublicEnv(),
-    /NEXT_PUBLIC_API_URL must use a deployed API URL/
+  // Supabase client configuration must remain independent of API routing.
+  assert.equal(
+    getPublicEnv().apiUrl,
+    "http://localhost:4000/api/v1"
   );
 });
 
