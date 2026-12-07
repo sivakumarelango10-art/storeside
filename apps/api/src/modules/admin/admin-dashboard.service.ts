@@ -136,13 +136,17 @@ export class AdminDashboardService {
       const amt = decimalToNumber(payment.amount);
       if (payment.provider === 'demo') {
         simulatedDemoPaidTotal += amt;
-        demoOrderIds.add(payment.orderId);
+        if (payment.orderId) {
+          demoOrderIds.add(payment.orderId);
+        }
         const existingBucket = demoCurrencyTotals.get(payment.currency) ?? {
           total: 0,
           orderIds: new Set<string>(),
         };
         existingBucket.total += amt;
-        existingBucket.orderIds.add(payment.orderId);
+        if (payment.orderId) {
+          existingBucket.orderIds.add(payment.orderId);
+        }
         demoCurrencyTotals.set(payment.currency, existingBucket);
       } else {
         realPaidGross += amt;

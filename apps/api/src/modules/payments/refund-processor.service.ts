@@ -397,26 +397,28 @@ export class RefundProcessorService implements OnModuleInit, OnModuleDestroy {
         data: { status: PaymentStatus.refunded },
       });
 
-      await tx.order.update({
-        where: { id: refund.orderId },
-        data: {
-          status: OrderStatus.refunded,
-          paymentStatus: PaymentStatus.refunded,
-          refundedAt: completedAt,
-        },
-      });
+      if (refund.orderId && refund.order) {
+        await tx.order.update({
+          where: { id: refund.orderId },
+          data: {
+            status: OrderStatus.refunded,
+            paymentStatus: PaymentStatus.refunded,
+            refundedAt: completedAt,
+          },
+        });
 
-      await tx.orderStatusHistory.create({
-        data: {
-          storeId: refund.storeId,
-          orderId: refund.orderId,
-          fromStatus: refund.order.status,
-          toStatus: OrderStatus.refunded,
-          actorId: null,
-          actorType: 'system',
-          reason: 'Simulated demo refund completed after processing window',
-        },
-      });
+        await tx.orderStatusHistory.create({
+          data: {
+            storeId: refund.storeId,
+            orderId: refund.orderId,
+            fromStatus: refund.order.status,
+            toStatus: OrderStatus.refunded,
+            actorId: null,
+            actorType: 'system',
+            reason: 'Simulated demo refund completed after processing window',
+          },
+        });
+      }
 
       await tx.paymentEvent.create({
         data: {
@@ -440,10 +442,13 @@ export class RefundProcessorService implements OnModuleInit, OnModuleDestroy {
           action: 'order.demo_refund_completed',
           resourceType: 'refund',
           resourceId: refund.id,
-          beforeData: { status: RefundStatus.pending, orderStatus: refund.order.status },
+          beforeData: {
+            status: RefundStatus.pending,
+            orderStatus: refund.order?.status ?? null,
+          },
           afterData: {
             status: RefundStatus.succeeded,
-            orderStatus: OrderStatus.refunded,
+            ...(refund.orderId && refund.order ? { orderStatus: OrderStatus.refunded } : {}),
             providerRefundId: gatewayResult.providerRefundId,
           },
         },

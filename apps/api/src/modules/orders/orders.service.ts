@@ -19,7 +19,7 @@ import {
   ShipmentStatus,
   StoreStatus,
 } from '@prisma/client';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { ERROR_CODES } from '../../common/constants/error-codes';
 import { buildPaginationMeta, PaginationMeta } from '../../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
@@ -492,6 +492,7 @@ export class OrdersService {
             data: {
               storeId: cart.storeId,
               orderId: createdOrder.id,
+              checkoutSessionId: session.id,
               provider: paymentResult.provider,
               providerPaymentId: paymentResult.providerPaymentId,
               idempotencyKey: `pay_${sessionIdemKey}`,
@@ -1038,7 +1039,10 @@ export class OrdersService {
             data: {
               storeId: order.storeId,
               orderId: order.id,
+              checkoutSessionId: order.checkoutSessionId,
               paymentId: primaryPayment.id,
+              provider: primaryPayment.provider,
+              idempotencyKey: `refund_${order.id}_${primaryPayment.id}_${randomUUID()}`,
               amount: Number(order.grandTotal),
               currency: order.currency,
               reason: params.reason,

@@ -126,18 +126,27 @@ jobs:
           npm install
           npm run prisma:generate
 
-      - name: Apply Supabase test stubs and all versioned migrations to ephemeral Postgres 17
+      - name: Apply Supabase test stubs and verified versioned migrations to ephemeral Postgres 17
+        working-directory: apps/api
         env:
           PGPASSWORD: storeside_test_password
+          INTEGRATION_DATABASE_URL: postgresql://postgres:storeside_test_password@127.0.0.1:5432/storeside_test
         run: |
           if ! command -v psql >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y postgresql-client
           fi
-          psql -h 127.0.0.1 -U postgres -d storeside_test -v ON_ERROR_STOP=1 -f apps/api/test/postgres/bootstrap-supabase-stubs.sql
-          for migration in $(ls -1 supabase/migrations/*.sql | LC_ALL=C sort); do
-            echo "Applying $migration"
-            psql -h 127.0.0.1 -U postgres -d storeside_test -v ON_ERROR_STOP=1 -f "$migration"
-          done
+          npx tsx src/scripts/apply-migrations-with-verification.ts \
+            --bootstrap test/postgres/bootstrap-supabase-stubs.sql \
+            --target ../../supabase/migrations \
+            --artifact-dir .artifacts/migrations
+
+      - name: Archive migration verification logs and manifests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-migration-verification-artifacts
+          path: apps/api/.artifacts/migrations/
+          retention-days: 14
 
       - name: Run live PostgreSQL 17 integration tests
         working-directory: apps/api
