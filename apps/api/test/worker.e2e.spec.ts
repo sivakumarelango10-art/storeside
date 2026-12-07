@@ -358,6 +358,28 @@ function createWorkerTestPrisma() {
       },
     },
     payment: {
+      findMany: async ({
+        where = {},
+        take,
+      }: { where?: Record<string, unknown>; take?: number } = {}) => {
+        const list = Array.from(state.payments.values()).filter((p) => {
+          if (where['status'] && p['status'] !== where['status']) return false;
+          const created = where['createdAt'] as { lte?: Date } | undefined;
+          if (
+            created?.lte &&
+            (!(p['createdAt'] instanceof Date) || p['createdAt'].getTime() > created.lte.getTime())
+          ) {
+            return false;
+          }
+          return true;
+        });
+        return typeof take === 'number' ? list.slice(0, take) : list;
+      },
+      count: async ({ where = {} }: { where?: Record<string, unknown> } = {}) =>
+        Array.from(state.payments.values()).filter((p) => {
+          if (where['status'] && p['status'] !== where['status']) return false;
+          return true;
+        }).length,
       create: async ({ data }: { data: Record<string, unknown> }) => {
         const row = { id: randomUUID(), createdAt: new Date(), ...data };
         state.payments.set(row.id, row);
@@ -382,6 +404,23 @@ function createWorkerTestPrisma() {
       },
     },
     refund: {
+      findMany: async ({
+        where = {},
+        take,
+      }: { where?: Record<string, unknown>; take?: number } = {}) => {
+        const list = Array.from(state.refunds.values()).filter((r) => {
+          if (where['status'] && r['status'] !== where['status']) return false;
+          const created = where['createdAt'] as { lte?: Date } | undefined;
+          if (
+            created?.lte &&
+            (!(r['createdAt'] instanceof Date) || r['createdAt'].getTime() > created.lte.getTime())
+          ) {
+            return false;
+          }
+          return true;
+        });
+        return typeof take === 'number' ? list.slice(0, take) : list;
+      },
       findUnique: async ({ where }: { where: { id: string } }) => {
         const r = state.refunds.get(where.id);
         if (!r) return null;
@@ -1124,6 +1163,44 @@ describe('External Background Worker, Cloud Tasks Queue & Google OIDC Security (
         .expect(200);
 
       expect(reconcileStaleRes.body.data.outboxReconciliation.recoveredStaleCount).toBe(1);
+      expect(mockPrisma.state.orders.get(orderId)!['status']).toBe(OrderStatus.refunded);
+      expect(reconcileStaleRes.body.data.paymentReconciliation).toBeDefined();
+    });
+
+    it('H-5: isolates failures across maintenance tasks so one task error does not stop other maintenance tasks', async () => {
+      const orderId = '31000000-0000-4000-8000-000000000001';
+      await ordersService.cancelCustomerOrder(CUSTOMER_ID, orderId, {
+        reason: 'Maintenance isolation test',
+      });
+      const [outboxEvent] = Array.from(mockPrisma.state.outboxEvents.values());
+      const outboxEventId = outboxEvent!['id'] as string;
+      mockPrisma.state.outboxEvents.get(outboxEventId)!['payload'] = {
+        ...(outboxEvent!['payload'] as DemoRefundOutboxPayload),
+        processAfter: new Date(Date.now() - 120_000).toISOString(),
+        dispatch: {
+          status: 'dispatched',
+          taskName: `demo-refund-${outboxEventId}`,
+          dispatchedAt: new Date(Date.now() - 120_000).toISOString(),
+          attempts: 1,
+          lastError: null,
+        },
+      };
+
+      const resScheduler = workerApp.get(ReservationExpiryScheduler);
+      const sweepSpy = vi
+        .spyOn(resScheduler, 'runSweep')
+        .mockRejectedValueOnce(new Error('Simulated reservation sweep outage'));
+
+      try {
+        await request(workerApp.getHttpServer())
+          .post('/api/v1/internal/worker/maintenance')
+          .set('Authorization', `Bearer ${mintValidToken(CLOUD_SCHEDULER_SA)}`)
+          .expect(503);
+      } finally {
+        sweepSpy.mockRestore();
+      }
+
+      // Even though reservations task failed, outbox reconciliation STILL ran and completed the stale refund!
       expect(mockPrisma.state.orders.get(orderId)!['status']).toBe(OrderStatus.refunded);
     });
 

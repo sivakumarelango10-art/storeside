@@ -33,8 +33,8 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
   const prismaSchema = readFileSync(PRISMA_SCHEMA_PATH, 'utf8').replace(/\r\n?/g, '\n');
   const seedSql = readFileSync(SEED_PATH, 'utf8').replace(/\r\n?/g, '\n');
 
-  it('has all 16 ordered SQL migration files', () => {
-    expect(migrations.length).toBe(16);
+  it('has all 17 ordered SQL migration files', () => {
+    expect(migrations.length).toBe(17);
     expect(migrations.map((m) => m.file)).toEqual([
       '202612020001_extensions_and_enums.sql',
       '202612020002_identity_and_tenancy.sql',
@@ -52,6 +52,7 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       '202612040014_cart_and_checkout_enhancements.sql',
       '202612050015_rls_grant_hardening.sql',
       '202612060016_phase2_payment_lifecycle_foundation.sql',
+      '202612070017_phase2_webhook_recovery_reliability.sql',
     ]);
   });
 
@@ -377,5 +378,32 @@ describe('Module 1: SQL Migrations, RLS & Prisma Schema Consistency', () => {
       'verifiedCapturedAmount Decimal?      @map("verified_captured_amount") @db.Decimal(12, 2)',
     );
     expect(prismaSchema).toContain('orderId              String?      @map("order_id") @db.Uuid');
+  });
+
+  it('enforces webhook recovery state machine, idempotent payment_events dedupe, and active recovery index in migration 0017', () => {
+    const rawWebhookMigration =
+      migrations.find((m) => m.file === '202612070017_phase2_webhook_recovery_reliability.sql')
+        ?.sql ?? '';
+    const webhookMigration = stripSqlComments(rawWebhookMigration)
+      .replace(/\r\n/g, '\n')
+      .toLowerCase();
+
+    expect(webhookMigration).not.toEqual('');
+    expect(webhookMigration.trimStart().startsWith('begin;')).toBe(true);
+    expect(webhookMigration.trimEnd().endsWith('commit;')).toBe(true);
+    expect(webhookMigration).not.toContain('concurrently');
+    expect(webhookMigration).toContain('pg_advisory_xact_lock');
+    expect(webhookMigration).toContain(
+      'lock table public.webhook_events in share row exclusive mode;',
+    );
+    expect(webhookMigration).toContain('webhook_events_status_check');
+    expect(webhookMigration).toContain('webhook_events_state_timestamps_check');
+    expect(webhookMigration).toContain('create unique index payment_events_dedupe_uidx');
+    expect(webhookMigration).toContain(
+      'create unique index outbox_events_active_webhook_recover_uidx',
+    );
+    expect(prismaSchema).toContain('status                 String    @default("received")');
+    expect(prismaSchema).toContain('processingOutcome      String?   @map("processing_outcome")');
+    expect(prismaSchema).toContain('dedupeKey       String?  @map("dedupe_key")');
   });
 });

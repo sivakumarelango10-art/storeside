@@ -69,7 +69,7 @@ export class StoreMemberGuard implements CanActivate {
       return true;
     }
 
-    if (!UUID_REGEX.test(storeId)) {
+    if (typeof storeId !== 'string' || !UUID_REGEX.test(storeId)) {
       throw new BadRequestException({
         code: ERROR_CODES.BAD_REQUEST,
         message: 'Invalid storeId UUID format',

@@ -10,6 +10,43 @@ export interface PublicFrontendEnv {
   supabasePublishableKey: string;
 }
 
+const CUSTOMER_CONFIG_UNAVAILABLE_MESSAGE =
+  "Storefront services are temporarily unavailable while configuration is being completed. Please check back shortly.";
+
+/**
+ * Thrown when required public API routing environment configuration is missing or invalid.
+ * Keeps detailed remediation guidance on `adminMessage`/`message` while providing a safe
+ * non-technical fallback for customer UI components.
+ */
+export class ApiConfigurationError extends Error {
+  readonly code = "API_CONFIGURATION_ERROR" as const;
+  readonly isConfigurationError = true as const;
+  readonly adminMessage: string;
+  readonly customerMessage: string;
+
+  constructor(
+    adminMessage: string,
+    customerMessage = CUSTOMER_CONFIG_UNAVAILABLE_MESSAGE
+  ) {
+    super(adminMessage);
+    this.name = "ApiConfigurationError";
+    this.adminMessage = adminMessage;
+    this.customerMessage = customerMessage;
+  }
+}
+
+export function isApiConfigurationError(
+  error: unknown
+): error is ApiConfigurationError {
+  return (
+    error instanceof ApiConfigurationError ||
+    (typeof error === "object" &&
+      error !== null &&
+      "isConfigurationError" in error &&
+      (error as { isConfigurationError?: unknown }).isConfigurationError === true)
+  );
+}
+
 const DEFAULT_LOCAL_API_URL = "http://localhost:4000/api/v1";
 const SAME_ORIGIN_API_PREFIX = "/api/v1";
 const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
@@ -17,18 +54,22 @@ const LOCALHOST_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 function normalizeHttpUrl(raw: string | undefined, name: string): string {
   const trimmed = raw?.trim();
   if (!trimmed) {
-    throw new Error(`Missing required public environment variable: ${name}`);
+    throw new ApiConfigurationError(
+      `Missing required public environment variable: ${name}`
+    );
   }
 
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`Invalid URL in environment variable ${name}`);
+    throw new ApiConfigurationError(`Invalid URL in environment variable ${name}`);
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`Environment variable ${name} must use http or https`);
+    throw new ApiConfigurationError(
+      `Environment variable ${name} must use http or https`
+    );
   }
 
   return trimmed.replace(/\/+$/, "");
@@ -114,6 +155,38 @@ function resolveServerOrigin(): string | undefined {
   return undefined;
 }
 
+function readValidBackendRewriteOrigin(): string | undefined {
+  const backendOriginRaw = process.env.BACKEND_API_ORIGIN?.trim();
+  if (!backendOriginRaw) {
+    return undefined;
+  }
+
+  try {
+    const normalizedBackendOrigin = normalizeHttpUrl(
+      backendOriginRaw,
+      "BACKEND_API_ORIGIN"
+    );
+    const backendOrigin = new URL(normalizedBackendOrigin).origin;
+    const productionOrVercel = isProductionRuntime() || isVercelRuntime();
+    if (productionOrVercel && isLocalhostUrl(backendOrigin)) {
+      return undefined;
+    }
+    return backendOrigin;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isSameOriginRewriteConfigured(): boolean {
+  if (
+    process.env.NEXT_PUBLIC_API_REWRITE_CONFIGURED?.trim().toLowerCase() ===
+    "true"
+  ) {
+    return true;
+  }
+  return Boolean(readValidBackendRewriteOrigin());
+}
+
 function readBrowserApiBaseUrl(): string {
   const raw = process.env.NEXT_PUBLIC_API_URL?.trim();
   const disallowLocalhost =
@@ -122,16 +195,28 @@ function readBrowserApiBaseUrl(): string {
   if (raw) {
     const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
     if (normalized.startsWith("/")) {
+      if (disallowLocalhost && !isSameOriginRewriteConfigured()) {
+        throw new ApiConfigurationError(
+          `Same-origin NEXT_PUBLIC_API_URL="${normalized}" requires BACKEND_API_ORIGIN to be configured for Next.js API rewrites. Configure NEXT_PUBLIC_API_URL with your deployed API URL ending in /api/v1 or set BACKEND_API_ORIGIN.`
+        );
+      }
       return normalized;
     }
     if (disallowLocalhost && isLocalhostUrl(normalized)) {
-      return SAME_ORIGIN_API_PREFIX;
+      throw new ApiConfigurationError(
+        "NEXT_PUBLIC_API_URL must use a deployed API URL in production or Vercel; localhost is only valid for local development."
+      );
     }
     return normalized;
   }
 
   if (disallowLocalhost) {
-    return SAME_ORIGIN_API_PREFIX;
+    if (isSameOriginRewriteConfigured()) {
+      return SAME_ORIGIN_API_PREFIX;
+    }
+    throw new ApiConfigurationError(
+      "Missing required public environment variable: NEXT_PUBLIC_API_URL. Configure it with the deployed API URL ending in /api/v1, or set BACKEND_API_ORIGIN for same-origin /api/v1 rewrites."
+    );
   }
 
   return DEFAULT_LOCAL_API_URL;
@@ -145,36 +230,39 @@ function readServerApiBaseUrl(): string {
   if (raw) {
     const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
     if (!normalized.startsWith("/")) {
-      if (!productionOrVercel || !isLocalhostUrl(normalized)) {
-        return normalized;
+      if (productionOrVercel && isLocalhostUrl(normalized)) {
+        throw new ApiConfigurationError(
+          "NEXT_PUBLIC_API_URL must use a deployed API URL in production or Vercel; localhost is only valid for local development."
+        );
       }
+      return normalized;
     } else {
       relativePrefix = normalized;
     }
   }
 
-  const backendOriginRaw = process.env.BACKEND_API_ORIGIN?.trim();
-  if (backendOriginRaw) {
-    const normalizedBackendOrigin = normalizeHttpUrl(backendOriginRaw, "BACKEND_API_ORIGIN");
-    const backendOrigin = new URL(normalizedBackendOrigin).origin;
-    if (!productionOrVercel || !isLocalhostUrl(backendOrigin)) {
-      return relativePrefix === "/" ? backendOrigin : `${backendOrigin}${relativePrefix}`;
-    }
+  const backendOrigin = readValidBackendRewriteOrigin();
+  if (backendOrigin) {
+    return relativePrefix === "/"
+      ? backendOrigin
+      : `${backendOrigin}${relativePrefix}`;
   }
 
-  const serverOrigin = resolveServerOrigin();
-  if (serverOrigin) {
-    return relativePrefix === "/"
-      ? serverOrigin
-      : `${serverOrigin}${relativePrefix}`;
+  if (isSameOriginRewriteConfigured()) {
+    const serverOrigin = resolveServerOrigin();
+    if (serverOrigin) {
+      return relativePrefix === "/"
+        ? serverOrigin
+        : `${serverOrigin}${relativePrefix}`;
+    }
   }
 
   if (!productionOrVercel) {
     return DEFAULT_LOCAL_API_URL;
   }
 
-  throw new Error(
-    "Cannot resolve an absolute server-side API URL in production or Vercel without VERCEL_URL, NEXT_PUBLIC_SITE_URL, or a non-localhost NEXT_PUBLIC_API_URL"
+  throw new ApiConfigurationError(
+    "Cannot resolve an absolute server-side API URL in production or Vercel without NEXT_PUBLIC_API_URL or BACKEND_API_ORIGIN."
   );
 }
 
@@ -240,27 +328,17 @@ export function isSupabaseEnvConfigured(): boolean {
 }
 
 /**
- * Validates and returns all required public frontend environment values.
- * Safe during builds and middleware where an internal server origin is unnecessary.
+ * Validates and returns public Supabase and API settings for runtime consumers.
+ * Keeps Supabase client initialization independent of API routing availability.
  */
 export function getPublicEnv(): PublicFrontendEnv {
-  let apiUrl = SAME_ORIGIN_API_PREFIX;
-  if (typeof window !== "undefined") {
-    apiUrl = readBrowserApiBaseUrl();
-  } else {
-    const raw = process.env.NEXT_PUBLIC_API_URL?.trim();
-    if (raw) {
-      const normalized = normalizePublicApiBase(raw, "NEXT_PUBLIC_API_URL");
-      if (
-        normalized.startsWith("/") ||
-        !isProductionRuntime() ||
-        !isLocalhostUrl(normalized)
-      ) {
-        apiUrl = normalized;
-      }
-    } else if (!isProductionRuntime() && !isVercelRuntime()) {
-      apiUrl = DEFAULT_LOCAL_API_URL;
-    }
+  const rawApiUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+  let apiUrl =
+    isProductionRuntime() || isVercelRuntime()
+      ? SAME_ORIGIN_API_PREFIX
+      : DEFAULT_LOCAL_API_URL;
+  if (rawApiUrl) {
+    apiUrl = normalizePublicApiBase(rawApiUrl, "NEXT_PUBLIC_API_URL");
   }
 
   const supabaseUrl = normalizeHttpUrl(

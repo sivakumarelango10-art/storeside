@@ -36,6 +36,9 @@ export function resolveRateLimitPolicy(path: string, method: string): RateLimitP
   ) {
     return { bucket: 'checkout', limit: 20, windowMs: DEFAULT_WINDOW_MS };
   }
+  if (path.startsWith('/api/v1/webhooks')) {
+    return { bucket: 'webhooks', limit: 300, windowMs: DEFAULT_WINDOW_MS };
+  }
   if (path.startsWith('/api/v1/admin')) {
     return { bucket: 'admin', limit: 60, windowMs: DEFAULT_WINDOW_MS };
   }

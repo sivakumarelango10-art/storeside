@@ -7,7 +7,7 @@ import { AdminShell } from "@/components/admin/admin-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { getApiErrorMessage } from "@/lib/api-client";
+import { getAdminApiErrorMessage as getApiErrorMessage } from "@/lib/api-client";
 import {
   createAdminPlan,
   listAdminPlans,

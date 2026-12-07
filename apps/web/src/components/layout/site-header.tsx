@@ -115,15 +115,15 @@ export function SiteHeader() {
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-linen bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-3 sm:h-18 sm:gap-4 sm:px-6 lg:px-8">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+        <div className="mx-auto flex h-16 max-w-7xl items-center gap-3 px-3 sm:h-18 sm:gap-4 sm:px-6 lg:px-8">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-navigation-drawer"
               aria-label="Open navigation menu"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-linen bg-surface text-ink transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine lg:hidden cursor-pointer"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-linen bg-surface text-ink transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine xl:hidden cursor-pointer"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
@@ -132,20 +132,20 @@ export function SiteHeader() {
 
           <nav
             aria-label="Primary navigation"
-            className="hidden items-center gap-7 lg:flex"
+            className="hidden min-w-0 flex-1 items-center justify-center gap-4 xl:flex xl:gap-6"
           >
             {NAV_LINKS.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
-                className="text-sm font-medium text-ink-secondary transition-colors hover:text-pine focus-visible:rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-4"
+                className="whitespace-nowrap text-sm font-medium text-ink-secondary transition-colors hover:text-pine focus-visible:rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine focus-visible:ring-offset-4"
               >
                 {item.label}
               </Link>
             ))}
           </nav>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
               onClick={handleSearchAction}
@@ -276,7 +276,7 @@ export function SiteHeader() {
           role="dialog"
           aria-modal="true"
           aria-label="Mobile navigation"
-          className="fixed inset-0 z-50 flex lg:hidden"
+          className="fixed inset-0 z-50 flex xl:hidden"
         >
           <div
             onClick={() => setMobileMenuOpen(false)}

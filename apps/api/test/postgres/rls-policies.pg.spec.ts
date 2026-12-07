@@ -2523,7 +2523,7 @@ describe('Module 6 P1: Live PostgreSQL 17 RLS, Grants, Sequences, Functions & Te
         UPDATE public.orders SET status = 'confirmed'::public.order_status WHERE id = '${order.id}'::uuid;
       `);
       await tx.$executeRawUnsafe(`
-        UPDATE public.webhook_events SET processed_at = now() WHERE provider = 'demo' AND event_id = 'evt-1';
+        UPDATE public.webhook_events SET status = 'processed', processed_at = now() WHERE provider = 'demo' AND event_id = 'evt-1';
       `);
 
       const outbox = await tx.$queryRaw<Array<{ event_type: string }>>`

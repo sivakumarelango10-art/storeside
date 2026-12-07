@@ -14,7 +14,7 @@ import {
 } from "@/components/admin/admin-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { getApiErrorMessage } from "@/lib/api-client";
+import { getAdminApiErrorMessage as getApiErrorMessage } from "@/lib/api-client";
 import {
   getAdminStoreDetail,
   reactivateAdminStore,

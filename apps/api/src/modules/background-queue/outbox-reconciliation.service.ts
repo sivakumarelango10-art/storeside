@@ -69,6 +69,7 @@ export class OutboxReconciliationService {
           aggregateType: 'refund',
           eventType: DEMO_REFUND_OUTBOX_EVENT,
           processedAt: null,
+          deadLetteredAt: null,
         },
         orderBy: { createdAt: 'asc' },
         take: batchSize,
@@ -77,6 +78,24 @@ export class OutboxReconciliationService {
       summary.scannedCount = pendingEvents.length;
 
       for (const evt of pendingEvents) {
+        const evtWithSchedule = evt as typeof evt & {
+          nextAttemptAt?: Date | null;
+          claimExpiresAt?: Date | null;
+        };
+        if (
+          evtWithSchedule.nextAttemptAt &&
+          evtWithSchedule.nextAttemptAt.getTime() > now.getTime()
+        ) {
+          summary.skippedNotDueCount += 1;
+          continue;
+        }
+        if (
+          evtWithSchedule.claimExpiresAt &&
+          evtWithSchedule.claimExpiresAt.getTime() > now.getTime()
+        ) {
+          summary.skippedInFlightCount += 1;
+          continue;
+        }
         const payload = (evt.payload ?? {}) as DemoRefundOutboxPayload;
         const dispatch = payload.dispatch;
         const processAfterMs = payload.processAfter ? Date.parse(payload.processAfter) : 0;

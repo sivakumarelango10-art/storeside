@@ -842,6 +842,7 @@ model PaymentEvent {
   paymentId       String   @map("payment_id") @db.Uuid
   providerEventId String?  @map("provider_event_id")
   eventType       String   @map("event_type")
+  dedupeKey       String?  @map("dedupe_key")
   payload         Json     @default("{}") @db.JsonB
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
@@ -1085,6 +1086,8 @@ model WebhookEvent {
   provider               String
   eventId                String    @map("event_id")
   eventType              String    @map("event_type")
+  status                 String    @default("received")
+  processingOutcome      String?   @map("processing_outcome")
   payload                Json      @default("{}") @db.JsonB
   signatureVerified      Boolean   @default(false) @map("signature_verified")
   verifiedAt             DateTime? @map("verified_at") @db.Timestamptz(6)
@@ -1094,6 +1097,15 @@ model WebhookEvent {
   providerIdempotencyKey String?   @map("provider_idempotency_key")
   verifiedAmount         Decimal?  @map("verified_amount") @db.Decimal(12, 2)
   verifiedCurrency       String?   @map("verified_currency")
+  attempts               Int       @default(0)
+  lastError              String?   @map("last_error")
+  failureReason          String?   @map("failure_reason")
+  lastAttemptAt          DateTime? @map("last_attempt_at") @db.Timestamptz(6)
+  nextAttemptAt          DateTime? @map("next_attempt_at") @db.Timestamptz(6)
+  rejectedAt             DateTime? @map("rejected_at") @db.Timestamptz(6)
+  deadLetteredAt         DateTime? @map("dead_lettered_at") @db.Timestamptz(6)
+  matchedPaymentId       String?   @map("matched_payment_id") @db.Uuid
+  matchedRefundId        String?   @map("matched_refund_id") @db.Uuid
   processedAt            DateTime? @map("processed_at") @db.Timestamptz(6)
   createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 

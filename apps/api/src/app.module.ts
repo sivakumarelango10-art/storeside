@@ -18,6 +18,7 @@ import { CheckoutModule } from './modules/checkout/checkout.module';
 import { HealthModule } from './modules/health/health.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { OrdersModule } from './modules/orders/orders.module';
+import { PaymentsHttpModule } from './modules/payments/payments-http.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { StaffModule } from './modules/staff/staff.module';
 import { StoresModule } from './modules/stores/stores.module';
@@ -39,6 +40,7 @@ import { SupabaseModule } from './modules/supabase/supabase.module';
     AddressesModule,
     CartModule,
     PaymentsModule,
+    PaymentsHttpModule,
     OrdersModule,
     StoresModule,
     StaffModule,

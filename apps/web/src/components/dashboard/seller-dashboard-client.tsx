@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
-import { getApiErrorMessage } from "@/lib/api-client";
+import { getAdminApiErrorMessage } from "@/lib/api-client";
 import {
   createMerchantCategory,
   createMerchantProduct,
@@ -41,6 +41,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ProductEditorPanel } from "@/components/dashboard/product-editor-panel";
 import { SellerOrdersPanel } from "@/components/dashboard/seller-orders-panel";
+import { SellerStaffPanel } from "@/components/dashboard/seller-staff-panel";
 
 function hasPermission(permissions: readonly string[], perm: string): boolean {
   return permissions.includes("*") || permissions.includes(perm);
@@ -101,11 +102,25 @@ export function SellerDashboardClient() {
     selectedMembership &&
       hasPermission(selectedMembership.permissions, "orders:write")
   );
-
-  const requestedTab = searchParams.get("tab") === "orders" ? "orders" : "catalog";
-  const [activeTab, setActiveTab] = React.useState<"catalog" | "orders">(
-    requestedTab
+  const canReadStaff = Boolean(
+    selectedMembership &&
+      hasPermission(selectedMembership.permissions, "staff:read")
   );
+  const canWriteStaff = Boolean(
+    selectedMembership &&
+      hasPermission(selectedMembership.permissions, "staff:write")
+  );
+
+  const rawTab = searchParams.get("tab");
+  const requestedTab =
+    rawTab === "orders"
+      ? "orders"
+      : rawTab === "staff"
+        ? "staff"
+        : "catalog";
+  const [activeTab, setActiveTab] = React.useState<
+    "catalog" | "orders" | "staff"
+  >(requestedTab);
 
   const [categories, setCategories] = React.useState<MerchantCategory[]>([]);
   const [products, setProducts] = React.useState<MerchantProductSummary[]>([]);
@@ -191,7 +206,7 @@ export function SellerDashboardClient() {
         if (error instanceof DOMException && error.name === "AbortError") {
           return;
         }
-        setErrorMessage(getApiErrorMessage(error));
+        setErrorMessage(getAdminApiErrorMessage(error));
       } finally {
         setLoading(false);
       }
@@ -234,7 +249,7 @@ export function SellerDashboardClient() {
       setNotice(`Created category "${created.name}".`);
       setReloadKey((k) => k + 1);
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error));
+      setErrorMessage(getAdminApiErrorMessage(error));
     } finally {
       setCatSaving(false);
     }
@@ -252,7 +267,7 @@ export function SellerDashboardClient() {
       setNotice(`Deleted category "${cat.name}".`);
       setReloadKey((k) => k + 1);
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error));
+      setErrorMessage(getAdminApiErrorMessage(error));
     }
   };
 
@@ -328,7 +343,7 @@ export function SellerDashboardClient() {
       setActiveProductId(created.id);
       setReloadKey((k) => k + 1);
     } catch (error) {
-      setCreateError(getApiErrorMessage(error));
+      setCreateError(getAdminApiErrorMessage(error));
     } finally {
       setCreatingProduct(false);
     }
@@ -446,6 +461,17 @@ export function SellerDashboardClient() {
             >
               Orders &amp; Fulfillment
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("staff")}
+              className={`rounded-full px-5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                activeTab === "staff"
+                  ? "bg-pine text-white"
+                  : "bg-surface text-ink-secondary hover:bg-surface-muted"
+              }`}
+            >
+              Team &amp; Staff
+            </button>
           </div>
 
           {activeTab === "orders" ? (
@@ -455,6 +481,16 @@ export function SellerDashboardClient() {
               storeName={selectedMembership?.storeName ?? "Store"}
               canReadOrders={canReadOrders}
               canWriteOrders={canWriteOrders}
+              getAccessToken={getAccessToken}
+            />
+          ) : activeTab === "staff" ? (
+            <SellerStaffPanel
+              key={`staff:${activeStoreId}`}
+              storeId={activeStoreId}
+              storeName={selectedMembership?.storeName ?? "Store"}
+              currentUserId={profile?.id ?? ""}
+              canReadStaff={canReadStaff}
+              canWriteStaff={canWriteStaff}
               getAccessToken={getAccessToken}
             />
           ) : !canReadCatalog ? (

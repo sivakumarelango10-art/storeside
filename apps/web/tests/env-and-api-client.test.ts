@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
-import { apiClient, ApiClientError } from "../src/lib/api-client";
 import {
+  apiClient,
+  ApiClientError,
+  getAdminApiErrorMessage,
+  getApiErrorMessage,
+} from "../src/lib/api-client";
+import {
+  ApiConfigurationError,
   getApiBaseUrl,
   getPublicEnv,
   resolveApiRequestUrl,
@@ -10,6 +16,7 @@ import {
 const ENV_KEYS = [
   "NODE_ENV",
   "NEXT_PUBLIC_API_URL",
+  "NEXT_PUBLIC_API_REWRITE_CONFIGURED",
   "BACKEND_API_ORIGIN",
   "NEXT_PUBLIC_VERCEL_ENV",
   "NEXT_PUBLIC_VERCEL_URL",
@@ -75,21 +82,22 @@ test("uses local localhost:4000 API URL during local browser development", () =>
   );
 });
 
-test("uses same-domain /api/v1 in production browser and ignores localhost overrides", () => {
+test("rejects localhost API overrides in a deployed browser", () => {
   clearApiEnv();
   const mutableEnv = process.env as Record<string, string | undefined>;
   mutableEnv.NODE_ENV = "production";
   mutableEnv.NEXT_PUBLIC_API_URL = "http://localhost:4000/api/v1";
   setBrowserHost("storeside.vercel.app");
 
-  assert.equal(getApiBaseUrl(), "/api/v1");
-  assert.equal(
-    resolveApiRequestUrl("/auth/me"),
-    "/api/v1/auth/me"
+  assert.throws(
+    () => getApiBaseUrl(),
+    (err: unknown) =>
+      err instanceof ApiConfigurationError &&
+      /NEXT_PUBLIC_API_URL must use a deployed API URL/.test(err.message)
   );
 });
 
-test("uses same-domain /api/v1 in browser and deployment VERCEL_URL on server for preview deployments", () => {
+test("fails with actionable admin config error and customer-safe copy when deployed browser has no API URL or rewrite", () => {
   clearApiEnv();
   const mutableEnv = process.env as Record<string, string | undefined>;
   mutableEnv.NODE_ENV = "production";
@@ -97,7 +105,47 @@ test("uses same-domain /api/v1 in browser and deployment VERCEL_URL on server fo
   mutableEnv.VERCEL_ENV = "preview";
   mutableEnv.NEXT_PUBLIC_VERCEL_ENV = "preview";
   mutableEnv.VERCEL_URL = "storeside-git-dev-preview.vercel.app";
-  mutableEnv.VERCEL_PROJECT_PRODUCTION_URL = "storeside.vercel.app";
+
+  setBrowserHost("storeside-git-dev-preview.vercel.app");
+  let capturedError: unknown;
+  try {
+    getApiBaseUrl();
+  } catch (err) {
+    capturedError = err;
+  }
+
+  assert(capturedError instanceof ApiConfigurationError);
+  assert.match(
+    getAdminApiErrorMessage(capturedError),
+    /Missing required public environment variable: NEXT_PUBLIC_API_URL/
+  );
+  assert.doesNotMatch(
+    getApiErrorMessage(capturedError),
+    /NEXT_PUBLIC_API_URL/
+  );
+
+  // Reject relative /api/v1 when no backend rewrite proxy is configured
+  mutableEnv.NEXT_PUBLIC_API_URL = "/api/v1";
+  assert.throws(
+    () => getApiBaseUrl(),
+    /requires BACKEND_API_ORIGIN to be configured/
+  );
+
+  delete (globalThis as { window?: unknown }).window;
+  mutableEnv.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+  mutableEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
+  assert.equal(getPublicEnv().apiUrl, "/api/v1");
+});
+
+test("uses same-origin /api/v1 in deployed browser when Next.js rewrite proxy is configured", () => {
+  clearApiEnv();
+  const mutableEnv = process.env as Record<string, string | undefined>;
+  mutableEnv.NODE_ENV = "production";
+  mutableEnv.VERCEL = "1";
+  mutableEnv.VERCEL_ENV = "preview";
+  mutableEnv.NEXT_PUBLIC_VERCEL_ENV = "preview";
+  mutableEnv.VERCEL_URL = "storeside-git-dev-preview.vercel.app";
+  mutableEnv.NEXT_PUBLIC_API_REWRITE_CONFIGURED = "true";
 
   setBrowserHost("storeside-git-dev-preview.vercel.app");
   assert.equal(getApiBaseUrl(), "/api/v1");
@@ -114,7 +162,7 @@ test("uses same-domain /api/v1 in browser and deployment VERCEL_URL on server fo
   );
 });
 
-test("never produces relative URL or localhost on server in production", () => {
+test("never produces relative URL or localhost on server in production without rewrite", () => {
   clearApiEnv();
   const mutableEnv = process.env as Record<string, string | undefined>;
   mutableEnv.NODE_ENV = "production";
@@ -133,6 +181,8 @@ test("never produces relative URL or localhost on server in production", () => {
   const pubEnv = getPublicEnv();
   assert.equal(pubEnv.apiUrl, "/api/v1");
 
+  // Once rewrite proxy + host are confirmed, server can resolve origin cleanly
+  mutableEnv.NEXT_PUBLIC_API_REWRITE_CONFIGURED = "true";
   mutableEnv.VERCEL_PROJECT_PRODUCTION_URL = "shop.storeside.app";
   assert.equal(getApiBaseUrl(), "https://shop.storeside.app/api/v1");
 });
@@ -142,6 +192,8 @@ test("apiClient preserves auth headers, cart token, request ID, and error parsin
   const mutableEnv = process.env as Record<string, string | undefined>;
   mutableEnv.NODE_ENV = "production";
   mutableEnv.NEXT_PUBLIC_VERCEL_ENV = "production";
+  mutableEnv.NEXT_PUBLIC_API_URL = "/api/v1";
+  mutableEnv.NEXT_PUBLIC_API_REWRITE_CONFIGURED = "true";
   setBrowserHost("shop.storeside.app");
 
   const captured: Array<{ url: string; headers: Headers }> = [];

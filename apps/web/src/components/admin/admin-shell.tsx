@@ -35,6 +35,12 @@ const ADMIN_NAV_ITEMS = [
     exact: false,
   },
   {
+    href: "/admin/payments",
+    label: "Payments & Outbox",
+    icon: Activity,
+    exact: false,
+  },
+  {
     href: "/admin/audit-logs",
     label: "Audit Logs",
     icon: FileSearch,

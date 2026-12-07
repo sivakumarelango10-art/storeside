@@ -16,12 +16,16 @@ import {
   Search,
   Truck,
 } from "lucide-react";
-import { getApiErrorMessage } from "@/lib/api-client";
+import { getAdminApiErrorMessage } from "@/lib/api-client";
 import {
   getSellerOrder,
   listSellerOrders,
   updateSellerOrderStatus,
 } from "@/lib/api/orders";
+import {
+  createMerchantOrderRefund,
+  getMerchantPaymentLedger,
+} from "@/lib/api/payments";
 import { formatCurrency } from "@/lib/format";
 import {
   formatDisplayPaymentLabel,
@@ -35,6 +39,7 @@ import type {
   OrderStatus,
   OrderSummary,
   PaginationMeta,
+  PaymentRecordWithLedger,
 } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -94,6 +99,14 @@ export function SellerOrdersPanel({
   const [trackingNumber, setTrackingNumber] = React.useState("");
   const [updatingStatus, setUpdatingStatus] = React.useState(false);
 
+  const [paymentLedger, setPaymentLedger] =
+    React.useState<PaymentRecordWithLedger | null>(null);
+  const [ledgerLoading, setLedgerLoading] = React.useState(false);
+  const [refundOpen, setRefundOpen] = React.useState(false);
+  const [refundAmount, setRefundAmount] = React.useState("");
+  const [refundReason, setRefundReason] = React.useState("");
+  const [refunding, setRefunding] = React.useState(false);
+
   React.useEffect(() => {
     if (!storeId || !canReadOrders) return;
     let active = true;
@@ -125,7 +138,7 @@ export function SellerOrdersPanel({
           return;
         }
         if (active) {
-          setErrorMessage(getApiErrorMessage(error));
+          setErrorMessage(getAdminApiErrorMessage(error));
         }
       } finally {
         if (active) {
@@ -167,12 +180,16 @@ export function SellerOrdersPanel({
         );
         if (!active) return;
         setDetail(d);
+        setPaymentLedger(null);
+        setRefundOpen(false);
+        setRefundAmount(String(d.grandTotal));
+        setRefundReason("");
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") {
           return;
         }
         if (active) {
-          setErrorMessage(getApiErrorMessage(error));
+          setErrorMessage(getAdminApiErrorMessage(error));
         }
       } finally {
         if (active) {
@@ -217,9 +234,80 @@ export function SellerOrdersPanel({
       );
       setReloadNonce((n) => n + 1);
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error));
+      setErrorMessage(getAdminApiErrorMessage(error));
     } finally {
       setUpdatingStatus(false);
+    }
+  };
+
+  const handleLoadPaymentLedger = async () => {
+    if (!detail?.payment?.id || ledgerLoading) return;
+    const token = await getAccessToken();
+    if (!token) return;
+    setLedgerLoading(true);
+    setErrorMessage(null);
+    try {
+      const ledger = await getMerchantPaymentLedger(
+        token,
+        storeId,
+        detail.payment.id
+      );
+      setPaymentLedger(ledger);
+    } catch (error) {
+      setErrorMessage(getAdminApiErrorMessage(error));
+    } finally {
+      setLedgerLoading(false);
+    }
+  };
+
+  const handleCreateRefund = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+    if (!detail || !canWriteOrders || refunding) return;
+    const parsedAmount = Number(refundAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setErrorMessage("Enter a valid positive refund amount.");
+      return;
+    }
+
+    const token = await getAccessToken();
+    if (!token) return;
+
+    const idempotencyKey =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `mref_${crypto.randomUUID()}`
+        : `mref_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+    setRefunding(true);
+    setErrorMessage(null);
+    setNotice(null);
+    try {
+      const res = await createMerchantOrderRefund(token, storeId, detail.id, {
+        ...(detail.payment?.id ? { paymentId: detail.payment.id } : {}),
+        amount: parsedAmount,
+        currency: detail.currency,
+        idempotencyKey,
+        ...(refundReason.trim() ? { reason: refundReason.trim() } : {}),
+      });
+      setRefundOpen(false);
+      setRefundReason("");
+      setNotice(
+        `Refund of ${formatCurrency(res.refund.amount, res.refund.currency)} recorded (${res.refund.status}).`
+      );
+      if (detail.payment?.id) {
+        const refreshedLedger = await getMerchantPaymentLedger(
+          token,
+          storeId,
+          detail.payment.id
+        );
+        setPaymentLedger(refreshedLedger);
+      }
+      setReloadNonce((n) => n + 1);
+    } catch (error) {
+      setErrorMessage(getAdminApiErrorMessage(error));
+    } finally {
+      setRefunding(false);
     }
   };
 
@@ -563,12 +651,29 @@ export function SellerOrdersPanel({
                   ) : null}
 
                   <div className="rounded-2xl border border-linen bg-surface/50 p-4 text-xs">
-                    <h3 className="flex items-center gap-1.5 font-semibold text-ink uppercase">
-                      <CreditCard className="h-3.5 w-3.5 text-pine" />
-                      Demo Payment &amp; Refund Status
-                    </h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="flex items-center gap-1.5 font-semibold text-ink uppercase">
+                        <CreditCard className="h-3.5 w-3.5 text-pine" />
+                        Payment &amp; Refund Status
+                      </h3>
+                      {detail.payment?.id ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={ledgerLoading}
+                          onClick={() => void handleLoadPaymentLedger()}
+                        >
+                          {ledgerLoading ? "Loading..." : "View Ledger"}
+                        </Button>
+                      ) : null}
+                    </div>
                     <p className="mt-2 font-semibold text-ink">
                       {formatDisplayPaymentLabel(detail.displayPaymentStatus)}
+                      {detail.payment?.provider ? (
+                        <span className="ml-2 font-mono text-[11px] font-normal text-ink-muted uppercase">
+                          ({detail.payment.provider})
+                        </span>
+                      ) : null}
                     </p>
                     {detail.refund ? (
                       <p className="mt-1 text-ink-secondary">
@@ -580,8 +685,87 @@ export function SellerOrdersPanel({
                         )
                         {detail.refund.completedAt
                           ? ` · ${formatOrderDateTime(detail.refund.completedAt)}`
-                          : " · simulated delay active"}
+                          : " · processing"}
                       </p>
+                    ) : null}
+
+                    {paymentLedger ? (
+                      <div className="mt-3 space-y-2 border-t border-linen pt-3">
+                        <p className="font-semibold text-ink">
+                          Refund History ({paymentLedger.refunds.length})
+                        </p>
+                        {paymentLedger.refunds.length === 0 ? (
+                          <p className="text-ink-muted">No refunds issued.</p>
+                        ) : (
+                          <ul className="space-y-1.5">
+                            {paymentLedger.refunds.map((ref) => (
+                              <li
+                                key={ref.id}
+                                className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5"
+                              >
+                                <span>
+                                  <span className="font-mono font-semibold text-ink">
+                                    {formatCurrency(ref.amount, ref.currency)}
+                                  </span>{" "}
+                                  · {ref.status}
+                                  {ref.reason ? ` (${ref.reason})` : ""}
+                                </span>
+                                <span className="font-mono text-[11px] text-ink-muted">
+                                  {formatOrderDateTime(ref.createdAt)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    ) : null}
+
+                    {canWriteOrders &&
+                    (detail.paymentStatus === "paid" ||
+                      detail.paymentStatus === "partially_refunded") ? (
+                      <div className="mt-3 border-t border-linen pt-3">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setRefundOpen((open) => !open)}
+                        >
+                          {refundOpen ? "Cancel Refund Form" : "Issue Refund"}
+                        </Button>
+
+                        {refundOpen ? (
+                          <form
+                            onSubmit={handleCreateRefund}
+                            noValidate
+                            className="mt-3 space-y-2"
+                          >
+                            <Input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              required
+                              value={refundAmount}
+                              onChange={(e) => setRefundAmount(e.target.value)}
+                              placeholder={`Amount (${detail.currency})`}
+                              className="h-9 bg-white font-mono text-xs"
+                            />
+                            <Input
+                              value={refundReason}
+                              onChange={(e) => setRefundReason(e.target.value)}
+                              placeholder="Reason (optional)"
+                              className="h-9 bg-white text-xs"
+                            />
+                            <Button
+                              type="submit"
+                              size="sm"
+                              disabled={refunding}
+                            >
+                              {refunding
+                                ? "Submitting Refund..."
+                                : "Confirm Merchant Refund"}
+                            </Button>
+                          </form>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
 

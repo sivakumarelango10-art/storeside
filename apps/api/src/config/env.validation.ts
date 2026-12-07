@@ -56,6 +56,10 @@ const envSchema = z
         booleanFlagSchema.optional(),
       )
       .default(false),
+    RATE_LIMIT_ENABLED: z.preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+      booleanFlagSchema.optional(),
+    ),
     LOG_LEVEL: z.enum(['error', 'warn', 'info', 'debug']).default('info'),
     DATABASE_URL: optionalNonEmptyString,
     DIRECT_URL: optionalNonEmptyString,
@@ -90,8 +94,32 @@ const envSchema = z
     ),
     GOOGLE_OIDC_JWKS: optionalNonEmptyString,
     GOOGLE_CLOUD_ACCESS_TOKEN: optionalNonEmptyString,
+    GOOGLE_APPLICATION_CREDENTIALS: optionalNonEmptyString,
     OUTBOX_RECONCILE_BATCH_SIZE: z.coerce.number().int().min(1).max(200).default(25),
     OUTBOX_STALE_DISPATCH_GRACE_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60000),
+    OUTBOX_LEASE_DURATION_MS: z.coerce.number().int().min(1000).max(3_600_000).default(30000),
+    OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100).default(5),
+    OUTBOX_BACKOFF_BASE_MS: z.coerce.number().int().min(100).max(300_000).default(5000),
+    OUTBOX_BACKOFF_MAX_MS: z.coerce.number().int().min(1000).max(86_400_000).default(300_000),
+    RAZORPAY_WEBHOOK_SECRET: optionalNonEmptyString,
+    STRIPE_WEBHOOK_SECRET: optionalNonEmptyString,
+    WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS: z.coerce.number().int().min(10).max(3600).default(300),
+    WEBHOOK_RECOVERY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100).optional(),
+    WEBHOOK_RECOVERY_BACKOFF_BASE_MS: z.coerce.number().int().min(10).max(300_000).optional(),
+    WEBHOOK_RECOVERY_BACKOFF_MAX_MS: z.coerce.number().int().min(50).max(86_400_000).optional(),
+    PAYMENT_STALE_PENDING_MS: z.coerce.number().int().min(1000).max(86_400_000).default(900_000),
+    REFUND_STALE_PENDING_MS: z.coerce.number().int().min(1000).max(86_400_000).default(900_000),
+    PAYMENT_RECONCILE_BATCH_SIZE: z.coerce.number().int().min(1).max(200).default(25),
+    PAYMENT_RECONCILE_MAX_BATCHES: z.coerce.number().int().min(1).max(20).default(5),
+    PAYMENT_RECONCILE_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100).optional(),
+    PAYMENT_RECONCILE_BACKOFF_BASE_MS: z.coerce.number().int().min(10).max(300_000).optional(),
+    PAYMENT_RECONCILE_BACKOFF_MAX_MS: z.coerce.number().int().min(50).max(86_400_000).optional(),
+    PAYMENT_RECONCILE_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(1000)
+      .max(86_400_000)
+      .default(60_000),
     VERCEL_URL: optionalNonEmptyString,
     VERCEL_BRANCH_URL: optionalNonEmptyString,
     VERCEL_PROJECT_PRODUCTION_URL: optionalNonEmptyString,

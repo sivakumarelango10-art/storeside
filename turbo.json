@@ -1,5 +1,18 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
+  "globalPassThroughEnv": [
+    "NEXT_PUBLIC_SUPABASE_URL",
+    "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+    "NEXT_PUBLIC_API_URL",
+    "NEXT_PUBLIC_API_REWRITE_CONFIGURED",
+    "NEXT_PUBLIC_SITE_URL",
+    "BACKEND_API_ORIGIN",
+    "VERCEL",
+    "VERCEL_ENV",
+    "VERCEL_URL",
+    "VERCEL_BRANCH_URL",
+    "VERCEL_PROJECT_PRODUCTION_URL"
+  ],
   "tasks": {
     "dev": {
       "dependsOn": ["^dev"],

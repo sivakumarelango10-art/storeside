@@ -209,8 +209,8 @@ export function NewsletterSection() {
                       id="newsletter-helper-msg"
                       className="mt-2.5 text-xs text-ink-muted"
                     >
-                      Prototype UI preview · Backend newsletter subscription
-                      will connect in a later phase.
+                      Studio dispatch signup is launching soon · Check back for
+                      live email notifications.
                     </p>
                   )}
                 </form>

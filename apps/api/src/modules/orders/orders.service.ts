@@ -31,10 +31,17 @@ import { BackgroundQueueService } from '../background-queue/background-queue.ser
 import { roundMoney } from '../cart/cart.service';
 import { computeVariantStock } from '../catalog/catalog.mapper';
 import { assertDemoPaymentsEnabled, isDemoPaymentsAllowed } from '../payments/demo-payment-policy';
+import { executeGatewayWithTimeout, isRetryableGatewayError } from '../payments/gateway-execution';
 import {
   PAYMENT_GATEWAY_TOKEN,
   PaymentGatewayProvider,
 } from '../payments/payment-gateway.interface';
+import { PaymentGatewayRegistry } from '../payments/payment-gateway.registry';
+import {
+  PAYMENT_REFUND_OUTBOX_EVENT,
+  RefundLifecycleService,
+  ReservedRefundIntent,
+} from '../payments/refund-lifecycle.service';
 import {
   DEFAULT_DEMO_REFUND_DELAY_MS,
   DEMO_REFUND_OUTBOX_EVENT,
@@ -144,12 +151,34 @@ export class OrdersService {
     private readonly configService?: ConfigService<ValidatedEnv, true>,
     @Optional()
     private readonly backgroundQueue?: BackgroundQueueService,
+    @Optional()
+    private readonly gatewayRegistry?: PaymentGatewayRegistry,
+    @Optional()
+    private readonly refundLifecycle?: RefundLifecycleService,
   ) {}
 
   private assertCheckoutPaymentPermitted(dto: SubmitCheckoutDto): void {
     if (this.paymentGateway.isSimulatedDemo || dto.demoPaymentOutcome !== undefined) {
       assertDemoPaymentsEnabled(this.configService);
     }
+  }
+
+  private assertRefundDemoModePermitted(): void {
+    assertDemoPaymentsEnabled(this.configService);
+  }
+
+  private resolveRefundGateway(provider: string): PaymentGatewayProvider {
+    const normalized = provider.trim().toLowerCase();
+    if (this.gatewayRegistry) {
+      return this.gatewayRegistry.getProvider(normalized);
+    }
+    if (normalized === this.paymentGateway.providerName.trim().toLowerCase()) {
+      return this.paymentGateway;
+    }
+    throw new BadRequestException({
+      code: ERROR_CODES.PAYMENT_PROVIDER_UNSUPPORTED,
+      message: `Unsupported or unconfigured payment provider "${provider}" for refund initiation`,
+    });
   }
 
   async previewCheckout(
@@ -220,9 +249,21 @@ export class OrdersService {
       });
     }
 
-    let createdOrders: RawOrderWithRelations[];
+    interface StagedCheckoutOrder {
+      orderId: string;
+      storeId: string;
+      sessionId: string;
+      orderNumber: string;
+      paymentId: string;
+      grandTotal: number;
+      currency: string;
+      sessionIdemKey: string;
+    }
+
+    let stagedOrders: StagedCheckoutOrder[] = [];
+    let replayedOrders: RawOrderWithRelations[] | null = null;
     try {
-      createdOrders = await this.prisma.$transaction(async (tx) => {
+      const txResult = await this.prisma.$transaction(async (tx) => {
         const insideIdempotent = await tx.order.findMany({
           where: {
             userId: user.id,
@@ -232,7 +273,7 @@ export class OrdersService {
           orderBy: { createdAt: 'asc' },
         });
         if (insideIdempotent.length > 0) {
-          return insideIdempotent;
+          return { replayedOrders: insideIdempotent, stagedOrders: [] as StagedCheckoutOrder[] };
         }
 
         const activeCarts = await tx.cart.findMany({
@@ -340,8 +381,10 @@ export class OrdersService {
           }
         }
 
-        const results: RawOrderWithRelations[] = [];
+        const staged: StagedCheckoutOrder[] = [];
 
+        // Phase 1: short DB transaction — reserve order, inventory, and `unpaid` payment intent
+        // without calling external payment gateways inside the transaction.
         for (const cart of populatedCarts) {
           const lineEntries = cart.items.map((item) => {
             const v = variantById.get(item.variantId)!;
@@ -383,23 +426,6 @@ export class OrdersService {
           });
 
           const orderNumber = generateOrderNumber();
-          const paymentResult = await this.paymentGateway.initiatePayment({
-            orderId: session.id,
-            storeId: cart.storeId,
-            orderNumber,
-            amount: totals.grandTotal,
-            currency: cart.store.defaultCurrency,
-            idempotencyKey: sessionIdemKey,
-            ...(this.paymentGateway.isSimulatedDemo
-              ? { outcome: dto.demoPaymentOutcome ?? 'successful' }
-              : {}),
-          });
-
-          const initialOrderStatus =
-            paymentResult.status === PaymentStatus.paid
-              ? OrderStatus.confirmed
-              : OrderStatus.pending;
-
           const createdOrder = await tx.order.create({
             data: {
               storeId: cart.storeId,
@@ -408,8 +434,8 @@ export class OrdersService {
               userId: user.id,
               checkoutSessionId: session.id,
               checkoutGroupKey: dto.idempotencyKey,
-              status: initialOrderStatus,
-              paymentStatus: paymentResult.status,
+              status: OrderStatus.pending,
+              paymentStatus: PaymentStatus.unpaid,
               subtotal: totals.subtotal,
               discountTotal: totals.discountTotal,
               taxTotal: totals.taxTotal,
@@ -493,23 +519,16 @@ export class OrdersService {
               storeId: cart.storeId,
               orderId: createdOrder.id,
               checkoutSessionId: session.id,
-              provider: paymentResult.provider,
-              providerPaymentId: paymentResult.providerPaymentId,
+              provider: this.paymentGateway.providerName,
+              providerPaymentId: null,
               idempotencyKey: `pay_${sessionIdemKey}`,
               amount: totals.grandTotal,
+              verifiedCapturedAmount: null,
+              verifiedCaptureSource: null,
+              verifiedCapturedAt: null,
               currency: cart.store.defaultCurrency,
-              status: paymentResult.status,
-              rawMetadata: paymentResult.metadata as Prisma.InputJsonValue,
-            },
-          });
-
-          await tx.paymentEvent.create({
-            data: {
-              storeId: cart.storeId,
-              paymentId: payment.id,
-              providerEventId: paymentResult.providerPaymentId,
-              eventType: paymentResult.eventType,
-              payload: paymentResult.metadata as Prisma.InputJsonValue,
+              status: PaymentStatus.unpaid,
+              rawMetadata: { lifecycleState: 'initiating' } as Prisma.InputJsonValue,
             },
           });
 
@@ -525,20 +544,6 @@ export class OrdersService {
             },
           });
 
-          if (initialOrderStatus === OrderStatus.confirmed) {
-            await tx.orderStatusHistory.create({
-              data: {
-                storeId: cart.storeId,
-                orderId: createdOrder.id,
-                fromStatus: OrderStatus.pending,
-                toStatus: OrderStatus.confirmed,
-                actorId: null,
-                actorType: 'system',
-                reason: 'Simulated demo payment confirmed',
-              },
-            });
-          }
-
           await tx.cartItem.deleteMany({
             where: { cartId: cart.id },
           });
@@ -547,35 +552,22 @@ export class OrdersService {
             data: { status: CartStatus.converted },
           });
 
-          await this.auditService.record(
-            {
-              storeId: cart.storeId,
-              actorId: user.id,
-              action: 'order.created',
-              resourceType: 'order',
-              resourceId: createdOrder.id,
-              afterData: {
-                orderNumber,
-                status: initialOrderStatus,
-                paymentStatus: paymentResult.status,
-                grandTotal: totals.grandTotal,
-                currency: cart.store.defaultCurrency,
-              },
-              ipAddress: auditMeta?.ipAddress,
-              userAgent: auditMeta?.userAgent,
-            },
-            tx,
-          );
-
-          const fullOrder = await tx.order.findUniqueOrThrow({
-            where: { id: createdOrder.id },
-            include: ORDER_DETAIL_INCLUDE,
+          staged.push({
+            orderId: createdOrder.id,
+            storeId: cart.storeId,
+            sessionId: session.id,
+            orderNumber,
+            paymentId: payment.id,
+            grandTotal: totals.grandTotal,
+            currency: cart.store.defaultCurrency,
+            sessionIdemKey,
           });
-          results.push(fullOrder);
         }
 
-        return results;
+        return { replayedOrders: null, stagedOrders: staged };
       });
+      replayedOrders = txResult.replayedOrders;
+      stagedOrders = txResult.stagedOrders;
     } catch (error: unknown) {
       // Recover gracefully if an identical idempotency key raced concurrently
       if (isUniqueConstraintError(error)) {
@@ -585,6 +577,129 @@ export class OrdersService {
         }
       }
       throw error;
+    }
+
+    if (replayedOrders) {
+      return this.buildCheckoutSubmitResponse(replayedOrders, true);
+    }
+
+    // Phase 2 & Phase 3: execute payment initiation outside DB transactions, then persist result.
+    const createdOrders: RawOrderWithRelations[] = [];
+    for (const staged of stagedOrders) {
+      let paymentResult;
+      try {
+        paymentResult = await executeGatewayWithTimeout(
+          () =>
+            this.paymentGateway.initiatePayment({
+              orderId: staged.sessionId,
+              storeId: staged.storeId,
+              orderNumber: staged.orderNumber,
+              amount: staged.grandTotal,
+              currency: staged.currency,
+              idempotencyKey: staged.sessionIdemKey,
+              ...(this.paymentGateway.isSimulatedDemo
+                ? { outcome: dto.demoPaymentOutcome ?? 'successful' }
+                : {}),
+            }),
+          {
+            provider: this.paymentGateway.providerName,
+            operationName: 'initiatePayment',
+          },
+        );
+      } catch (error: unknown) {
+        if (!isRetryableGatewayError(error)) {
+          await this.prisma.$transaction(async (tx) => {
+            await tx.payment.update({
+              where: { id: staged.paymentId },
+              data: { status: PaymentStatus.failed },
+            });
+            await tx.order.update({
+              where: { id: staged.orderId },
+              data: { paymentStatus: PaymentStatus.failed },
+            });
+          });
+        }
+        throw error;
+      }
+
+      const initialOrderStatus =
+        paymentResult.status === PaymentStatus.paid ? OrderStatus.confirmed : OrderStatus.pending;
+      const isPaidNow = paymentResult.status === PaymentStatus.paid;
+
+      const finalizedOrder = await this.prisma.$transaction(async (tx) => {
+        await tx.payment.update({
+          where: { id: staged.paymentId },
+          data: {
+            provider: paymentResult.provider,
+            providerPaymentId: paymentResult.providerPaymentId,
+            status: paymentResult.status,
+            verifiedCapturedAmount: isPaidNow ? staged.grandTotal : null,
+            verifiedCaptureSource:
+              isPaidNow && paymentResult.isSimulatedDemo ? 'demo_simulated' : null,
+            verifiedCapturedAt: isPaidNow ? new Date() : null,
+            rawMetadata: paymentResult.metadata as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.paymentEvent.create({
+          data: {
+            storeId: staged.storeId,
+            paymentId: staged.paymentId,
+            providerEventId: paymentResult.providerPaymentId,
+            eventType: paymentResult.eventType,
+            payload: paymentResult.metadata as Prisma.InputJsonValue,
+          },
+        });
+
+        await tx.order.update({
+          where: { id: staged.orderId },
+          data: {
+            status: initialOrderStatus,
+            paymentStatus: paymentResult.status,
+          },
+        });
+
+        if (initialOrderStatus === OrderStatus.confirmed) {
+          await tx.orderStatusHistory.create({
+            data: {
+              storeId: staged.storeId,
+              orderId: staged.orderId,
+              fromStatus: OrderStatus.pending,
+              toStatus: OrderStatus.confirmed,
+              actorId: null,
+              actorType: 'system',
+              reason: 'Simulated demo payment confirmed',
+            },
+          });
+        }
+
+        await this.auditService.record(
+          {
+            storeId: staged.storeId,
+            actorId: user.id,
+            action: 'order.created',
+            resourceType: 'order',
+            resourceId: staged.orderId,
+            afterData: {
+              orderNumber: staged.orderNumber,
+              status: initialOrderStatus,
+              paymentStatus: paymentResult.status,
+              grandTotal: staged.grandTotal,
+              currency: staged.currency,
+            },
+            ipAddress: auditMeta?.ipAddress,
+            userAgent: auditMeta?.userAgent,
+          },
+          tx,
+        );
+
+        return tx.order.findUniqueOrThrow({
+          where: { id: staged.orderId },
+          include: ORDER_DETAIL_INCLUDE,
+        });
+      });
+
+      createdOrders.push(finalizedOrder);
     }
 
     return this.buildCheckoutSubmitResponse(createdOrders, false);
@@ -908,10 +1023,25 @@ export class OrdersService {
 
     const pendingRefundRef: {
       outbox: { outboxEventId: string; payload: DemoRefundOutboxPayload } | null;
-    } = { outbox: null };
+      reserved: ReservedRefundIntent | null;
+      fallbackIntent: {
+        refundId: string;
+        outboxEventId: string | null;
+        gateway: PaymentGatewayProvider;
+        orderId: string;
+        paymentId: string;
+        storeId: string;
+        amount: number;
+        currency: string;
+        idempotencyKey: string;
+        reason: string;
+      } | null;
+    } = { outbox: null, reserved: null, fallbackIntent: null };
 
     const cancelledOrder = await this.prisma.$transaction(async (tx) => {
       pendingRefundRef.outbox = null;
+      pendingRefundRef.reserved = null;
+      pendingRefundRef.fallbackIntent = null;
       const order = await tx.order.findFirst({
         where: {
           id: params.orderId,
@@ -1014,89 +1144,215 @@ export class OrdersService {
         },
       });
 
-      // Initiate simulated demo refund if order payment succeeded
+      // Initiate refund against the payment's originating provider if order still has refundable capture balance
       const primaryPayment = order.payments[0];
-      if (order.paymentStatus === PaymentStatus.paid && primaryPayment) {
-        if (order.refunds.length > 0) {
+      if (
+        (order.paymentStatus === PaymentStatus.paid ||
+          order.paymentStatus === PaymentStatus.partially_refunded) &&
+        primaryPayment
+      ) {
+        const refundGateway = this.resolveRefundGateway(primaryPayment.provider);
+        if (refundGateway.isSimulatedDemo) {
+          this.assertRefundDemoModePermitted();
+        } else if (primaryPayment.verifiedCapturedAmount === null) {
+          throw new ConflictException({
+            code: ERROR_CODES.PAYMENT_NOT_REFUNDABLE,
+            message: 'Non-demo payment lacks verified captured amount and cannot be refunded',
+          });
+        }
+
+        const hasRefundFindMany =
+          typeof (tx.refund as unknown as { findMany?: unknown }).findMany === 'function';
+        const existingRefunds = hasRefundFindMany
+          ? await tx.refund.findMany({
+              where: { paymentId: primaryPayment.id },
+              select: { id: true, status: true, amount: true },
+            })
+          : order.refunds;
+
+        if (existingRefunds.some((r) => r.status === RefundStatus.pending)) {
           throw new ConflictException({
             code: ERROR_CODES.DUPLICATE_REFUND,
-            message: 'A refund is already pending or completed for this order',
+            message: 'A refund is already pending for this order',
           });
         }
 
-        const refundInit = await this.paymentGateway.initiateRefund({
-          orderId: order.id,
-          paymentId: primaryPayment.id,
-          storeId: order.storeId,
-          amount: Number(order.grandTotal),
-          currency: order.currency,
-          reason: params.reason,
-        });
+        const capLimit = roundMoney(
+          Number(
+            refundGateway.isSimulatedDemo
+              ? (primaryPayment.verifiedCapturedAmount ?? primaryPayment.amount)
+              : primaryPayment.verifiedCapturedAmount,
+          ),
+        );
+        const alreadySucceeded = roundMoney(
+          existingRefunds
+            .filter((r) => r.status === RefundStatus.succeeded)
+            .reduce((sum, r) => sum + Number(r.amount), 0),
+        );
+        const remainingRefundable = roundMoney(capLimit - alreadySucceeded);
+        const refundAmount = roundMoney(Math.min(Number(order.grandTotal), remainingRefundable));
 
-        let refund;
-        try {
-          refund = await tx.refund.create({
-            data: {
-              storeId: order.storeId,
+        if (refundAmount > 0) {
+          const refundIdempotencyKey = `refund_${order.id}_${primaryPayment.id}_${randomUUID()}`;
+
+          if (this.refundLifecycle) {
+            const processAfterMs = Date.now() + refundDelayMs;
+            pendingRefundRef.reserved = await this.refundLifecycle.reserveRefundIntentInTx(
+              tx,
+              {
+                storeId: order.storeId,
+                orderId: order.id,
+                checkoutSessionId: order.checkoutSessionId,
+                paymentId: primaryPayment.id,
+                amount: refundAmount,
+                currency: order.currency,
+                reason: params.reason,
+                idempotencyKey: refundIdempotencyKey,
+                actorId: params.actorId,
+              },
+              {
+                preloadedPayment: primaryPayment,
+                preloadedOrder: {
+                  id: order.id,
+                  storeId: order.storeId,
+                  checkoutSessionId: order.checkoutSessionId,
+                  grandTotal: order.grandTotal,
+                },
+                existingOrderRefunds: existingRefunds,
+                ...(refundGateway.isSimulatedDemo
+                  ? {
+                      existingOutboxEnqueue: async (innerTx, info) => {
+                        const processAfter = new Date(processAfterMs).toISOString();
+                        const outboxPayload: DemoRefundOutboxPayload = {
+                          orderId: order.id,
+                          paymentId: info.payment.id,
+                          refundId: info.refundId,
+                          storeId: info.storeId,
+                          processAfter,
+                          dispatch: {
+                            status: 'pending_dispatch',
+                            taskName: null,
+                            dispatchedAt: null,
+                            attempts: 0,
+                            lastError: null,
+                          },
+                        };
+                        const createdOutbox = await innerTx.outboxEvent.create({
+                          data: {
+                            storeId: info.storeId,
+                            aggregateType: 'refund',
+                            aggregateId: info.refundId,
+                            eventType: DEMO_REFUND_OUTBOX_EVENT,
+                            payload: outboxPayload as unknown as Prisma.InputJsonValue,
+                          },
+                        });
+                        pendingRefundRef.outbox = {
+                          outboxEventId: createdOutbox.id,
+                          payload: outboxPayload,
+                        };
+                        return createdOutbox.id;
+                      },
+                    }
+                  : {}),
+              },
+            );
+          } else {
+            let refund;
+            try {
+              refund = await tx.refund.create({
+                data: {
+                  storeId: order.storeId,
+                  orderId: order.id,
+                  checkoutSessionId: order.checkoutSessionId,
+                  paymentId: primaryPayment.id,
+                  provider: primaryPayment.provider,
+                  providerRefundId: null,
+                  idempotencyKey: refundIdempotencyKey,
+                  providerAttemptState: 'initiating',
+                  amount: refundAmount,
+                  currency: order.currency,
+                  reason: params.reason,
+                  status: RefundStatus.pending,
+                  createdById: params.actorId,
+                },
+              });
+            } catch (error: unknown) {
+              if (isUniqueConstraintError(error)) {
+                throw new ConflictException({
+                  code: ERROR_CODES.DUPLICATE_REFUND,
+                  message: 'A refund has already been requested for this order',
+                });
+              }
+              throw error;
+            }
+
+            let outboxEventId: string | null = null;
+            if (refundGateway.isSimulatedDemo) {
+              const processAfterMs = Date.now() + refundDelayMs;
+              const processAfter = new Date(processAfterMs).toISOString();
+              const outboxPayload: DemoRefundOutboxPayload = {
+                orderId: order.id,
+                paymentId: primaryPayment.id,
+                refundId: refund.id,
+                storeId: order.storeId,
+                processAfter,
+                dispatch: {
+                  status: 'pending_dispatch',
+                  taskName: null,
+                  dispatchedAt: null,
+                  attempts: 0,
+                  lastError: null,
+                },
+              };
+              const createdOutbox = await tx.outboxEvent.create({
+                data: {
+                  storeId: order.storeId,
+                  aggregateType: 'refund',
+                  aggregateId: refund.id,
+                  eventType: DEMO_REFUND_OUTBOX_EVENT,
+                  payload: outboxPayload as unknown as Prisma.InputJsonValue,
+                },
+              });
+              outboxEventId = createdOutbox.id;
+              pendingRefundRef.outbox = {
+                outboxEventId: createdOutbox.id,
+                payload: outboxPayload,
+              };
+            } else {
+              const createdOutbox = await tx.outboxEvent.create({
+                data: {
+                  storeId: order.storeId,
+                  aggregateType: 'refund',
+                  aggregateId: refund.id,
+                  eventType: PAYMENT_REFUND_OUTBOX_EVENT,
+                  payload: {
+                    orderId: order.id,
+                    paymentId: primaryPayment.id,
+                    refundId: refund.id,
+                    storeId: order.storeId,
+                    provider: primaryPayment.provider,
+                    amount: refundAmount,
+                    currency: order.currency,
+                  } as Prisma.InputJsonValue,
+                },
+              });
+              outboxEventId = createdOutbox.id;
+            }
+
+            pendingRefundRef.fallbackIntent = {
+              refundId: refund.id,
+              outboxEventId,
+              gateway: refundGateway,
               orderId: order.id,
-              checkoutSessionId: order.checkoutSessionId,
               paymentId: primaryPayment.id,
-              provider: primaryPayment.provider,
-              idempotencyKey: `refund_${order.id}_${primaryPayment.id}_${randomUUID()}`,
-              amount: Number(order.grandTotal),
+              storeId: order.storeId,
+              amount: refundAmount,
               currency: order.currency,
+              idempotencyKey: refundIdempotencyKey,
               reason: params.reason,
-              status: refundInit.initialStatus,
-              createdById: params.actorId,
-            },
-          });
-        } catch (error: unknown) {
-          if (isUniqueConstraintError(error)) {
-            throw new ConflictException({
-              code: ERROR_CODES.DUPLICATE_REFUND,
-              message: 'A refund has already been requested for this order',
-            });
+            };
           }
-          throw error;
         }
-
-        await tx.paymentEvent.create({
-          data: {
-            storeId: order.storeId,
-            paymentId: primaryPayment.id,
-            eventType: refundInit.eventType,
-            payload: refundInit.metadata as Prisma.InputJsonValue,
-          },
-        });
-
-        const processAfter = new Date(Date.now() + refundDelayMs).toISOString();
-        const outboxPayload: DemoRefundOutboxPayload = {
-          orderId: order.id,
-          paymentId: primaryPayment.id,
-          refundId: refund.id,
-          storeId: order.storeId,
-          processAfter,
-          dispatch: {
-            status: 'pending_dispatch',
-            taskName: null,
-            dispatchedAt: null,
-            attempts: 0,
-            lastError: null,
-          },
-        };
-        const createdOutbox = await tx.outboxEvent.create({
-          data: {
-            storeId: order.storeId,
-            aggregateType: 'refund',
-            aggregateId: refund.id,
-            eventType: DEMO_REFUND_OUTBOX_EVENT,
-            payload: outboxPayload as unknown as Prisma.InputJsonValue,
-          },
-        });
-        pendingRefundRef.outbox = {
-          outboxEventId: createdOutbox.id,
-          payload: outboxPayload,
-        };
       }
 
       await this.auditService.record(
@@ -1124,8 +1380,90 @@ export class OrdersService {
       });
     });
 
-    if (pendingRefundRef.outbox && this.backgroundQueue) {
+    let finalizedRefundStatus: RefundStatus = RefundStatus.pending;
+
+    if (pendingRefundRef.reserved && this.refundLifecycle) {
+      try {
+        const finalized = await this.refundLifecycle.completeTwoPhaseRefundInitiation({
+          ...pendingRefundRef.reserved,
+          actorId: params.actorId,
+        });
+        finalizedRefundStatus = finalized.refund.status;
+      } catch {
+        // Order cancellation and durable `initiating` refund + outbox intent remain committed
+        // so workers/reconciler safely recover transient gateway failures without data loss.
+      }
+    } else if (pendingRefundRef.fallbackIntent) {
+      const intent = pendingRefundRef.fallbackIntent;
+      try {
+        const refundInit = await executeGatewayWithTimeout(
+          () =>
+            intent.gateway.initiateRefund({
+              orderId: intent.orderId,
+              paymentId: intent.paymentId,
+              storeId: intent.storeId,
+              amount: intent.amount,
+              currency: intent.currency,
+              reason: intent.reason,
+              idempotencyKey: intent.idempotencyKey,
+            }),
+          {
+            provider: intent.gateway.providerName,
+            operationName: 'initiateRefund',
+          },
+        );
+        const initialStatus = refundInit.initialStatus ?? RefundStatus.pending;
+        finalizedRefundStatus = initialStatus;
+
+        await this.prisma.$transaction(async (tx) => {
+          await tx.refund.updateMany({
+            where: { id: intent.refundId, status: RefundStatus.pending },
+            data: {
+              status: initialStatus,
+              providerRefundId: refundInit.providerRefundId ?? null,
+              providerAttemptState:
+                initialStatus === RefundStatus.succeeded
+                  ? 'succeeded'
+                  : initialStatus === RefundStatus.failed
+                    ? 'failed'
+                    : 'queued',
+              ...(initialStatus === RefundStatus.succeeded ? { completedAt: new Date() } : {}),
+            },
+          });
+          await tx.paymentEvent.create({
+            data: {
+              storeId: intent.storeId,
+              paymentId: intent.paymentId,
+              providerEventId: refundInit.providerRefundId ?? null,
+              eventType: refundInit.eventType,
+              payload: refundInit.metadata as Prisma.InputJsonValue,
+            },
+          });
+          if (initialStatus !== RefundStatus.pending && intent.outboxEventId) {
+            await tx.outboxEvent.updateMany({
+              where: { id: intent.outboxEventId, processedAt: null },
+              data: { processedAt: new Date() },
+            });
+          }
+        });
+      } catch {
+        // Outbox remains queued for worker recovery on transient gateway failure.
+      }
+    }
+
+    if (
+      finalizedRefundStatus === RefundStatus.pending &&
+      pendingRefundRef.outbox &&
+      this.backgroundQueue
+    ) {
       await this.backgroundQueue.dispatchDemoRefundAfterCommit(pendingRefundRef.outbox);
+    }
+
+    if (pendingRefundRef.reserved || pendingRefundRef.fallbackIntent) {
+      return this.prisma.order.findUniqueOrThrow({
+        where: { id: cancelledOrder.id },
+        include: ORDER_DETAIL_INCLUDE,
+      });
     }
 
     return cancelledOrder;

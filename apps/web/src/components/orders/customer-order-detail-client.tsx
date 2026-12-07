@@ -19,6 +19,7 @@ import {
 import { useAuth } from "@/components/providers/auth-provider";
 import { ApiClientError, getApiErrorMessage } from "@/lib/api-client";
 import { cancelCustomerOrder, getCustomerOrder } from "@/lib/api/orders";
+import { getCustomerPaymentLedger } from "@/lib/api/payments";
 import { formatCurrency } from "@/lib/format";
 import {
   formatDisplayPaymentLabel,
@@ -27,7 +28,7 @@ import {
   getOrderStatusBadgeVariant,
   getPaymentBadgeVariant,
 } from "@/lib/order-ui";
-import type { OrderDetail } from "@/types/api";
+import type { OrderDetail, PaymentRecordWithLedger } from "@/types/api";
 import { Breadcrumbs } from "@/components/ui/breadcrumbs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -53,6 +54,9 @@ export function CustomerOrderDetailClient({
   const [cancelOpen, setCancelOpen] = React.useState(false);
   const [cancelReason, setCancelReason] = React.useState("");
   const [cancelling, setCancelling] = React.useState(false);
+  const [paymentLedger, setPaymentLedger] =
+    React.useState<PaymentRecordWithLedger | null>(null);
+  const [ledgerLoading, setLedgerLoading] = React.useState(false);
   const [reloadNonce, setReloadNonce] = React.useState(0);
 
   React.useEffect(() => {
@@ -499,6 +503,58 @@ export function CustomerOrderDetailClient({
                     Updating automatically after simulated refund processing delay...
                   </p>
                 )}
+              </div>
+            ) : null}
+
+            {order.payment?.id ? (
+              <div className="mt-4 border-t border-linen pt-4">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={ledgerLoading}
+                  onClick={async () => {
+                    const token = await getAccessToken();
+                    if (!token || !order.payment?.id) return;
+                    setLedgerLoading(true);
+                    try {
+                      const ledger = await getCustomerPaymentLedger(
+                        token,
+                        order.payment.id
+                      );
+                      setPaymentLedger(ledger);
+                    } catch (err) {
+                      setErrorMessage(getApiErrorMessage(err));
+                    } finally {
+                      setLedgerLoading(false);
+                    }
+                  }}
+                >
+                  {ledgerLoading ? "Loading Ledger..." : "View Payment & Refund History"}
+                </Button>
+
+                {paymentLedger ? (
+                  <div className="mt-3 space-y-2 rounded-2xl border border-linen bg-surface/50 p-3 text-xs">
+                    <p className="font-semibold text-ink">
+                      Refunds ({paymentLedger.refunds.length})
+                    </p>
+                    {paymentLedger.refunds.length === 0 ? (
+                      <p className="text-ink-muted">No refunds recorded.</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {paymentLedger.refunds.map((ref) => (
+                          <li key={ref.id} className="flex justify-between gap-2">
+                            <span>
+                              {formatCurrency(ref.amount, ref.currency)} · {ref.status}
+                            </span>
+                            <span className="font-mono text-[11px] text-ink-muted">
+                              {formatOrderDateTime(ref.createdAt)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 

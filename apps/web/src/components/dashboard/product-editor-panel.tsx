@@ -17,7 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { getApiErrorMessage } from "@/lib/api-client";
+import { getAdminApiErrorMessage as getApiErrorMessage } from "@/lib/api-client";
 import {
   adjustVariantInventory,
   createProductVariant,

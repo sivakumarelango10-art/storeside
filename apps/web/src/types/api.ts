@@ -1112,3 +1112,205 @@ export interface AdminDashboardView {
   }>;
   recentAuditLogs: AdminAuditLogItem[];
 }
+
+// ============================================================================
+// Phase 2 Stage 2: Payments, Merchant Refunds & Admin Payment Observability
+// ============================================================================
+
+export interface PaymentEventLedgerItem {
+  id: string;
+  storeId: string;
+  paymentId: string;
+  providerEventId: string | null;
+  eventType: string;
+  payload: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface RefundRecordView {
+  id: string;
+  storeId: string;
+  orderId: string | null;
+  paymentId: string;
+  checkoutSessionId: string | null;
+  provider: string;
+  providerRefundId: string | null;
+  providerAttemptState: string | null;
+  amount: number;
+  currency: string;
+  reason: string | null;
+  idempotencyKey: string | null;
+  status: RefundStatus;
+  failureReason: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaymentRecordWithLedger {
+  id: string;
+  storeId: string;
+  orderId: string | null;
+  checkoutSessionId: string | null;
+  provider: string;
+  providerPaymentId: string | null;
+  idempotencyKey: string | null;
+  amount: number;
+  verifiedCapturedAmount: number | null;
+  verifiedCaptureSource: string | null;
+  verifiedCapturedAt: string | null;
+  currency: string;
+  status: PaymentStatus;
+  failureReason?: string | null;
+  rawMetadata: Record<string, unknown> | null;
+  createdAt: string;
+  updatedAt: string;
+  events: PaymentEventLedgerItem[];
+  refunds: RefundRecordView[];
+}
+
+export interface InitiatePaymentInput {
+  storeId: string;
+  checkoutSessionId: string;
+  orderId?: string;
+  provider: string;
+  idempotencyKey: string;
+  amount: number;
+  currency: string;
+  demoOutcome?: DemoPaymentOutcome;
+}
+
+export interface InitiatePaymentResult {
+  payment: {
+    id: string;
+    storeId: string;
+    orderId: string | null;
+    checkoutSessionId: string | null;
+    provider: string;
+    providerPaymentId: string | null;
+    amount: number;
+    currency: string;
+    status: PaymentStatus;
+    createdAt: string;
+  };
+  idempotentReplay: boolean;
+  outboxEventId: string | null;
+}
+
+export interface CreateMerchantRefundInput {
+  paymentId?: string;
+  amount: number;
+  currency?: string;
+  idempotencyKey: string;
+  reason?: string;
+}
+
+export interface CreateMerchantRefundResult {
+  refund: RefundRecordView;
+  idempotentReplay: boolean;
+  outboxEventId: string | null;
+}
+
+export type WebhookIssueStatusFilter =
+  | "all_issues"
+  | "unmatched_pending"
+  | "retry_scheduled"
+  | "rejected"
+  | "dead_lettered";
+
+export interface AdminWebhookIssueSummary {
+  id: string;
+  provider: string;
+  eventId: string;
+  eventType: string;
+  status: string;
+  processingOutcome: string | null;
+  attempts: number;
+  lastError: string | null;
+  failureReason: string | null;
+  providerPaymentId: string | null;
+  matchedPaymentId: string | null;
+  matchedRefundId: string | null;
+  lastAttemptAt: string | null;
+  nextAttemptAt: string | null;
+  rejectedAt: string | null;
+  deadLetteredAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminPaymentObservabilitySnapshot {
+  generatedAt: string;
+  thresholds: {
+    paymentStalePendingMs: number;
+    refundStalePendingMs: number;
+  };
+  stuckPendingPaymentsCount: number;
+  stuckPendingRefundsCount: number;
+  unprocessedWebhooksCount: number;
+  webhookRecovery: {
+    unmatchedPendingCount: number;
+    retryScheduledCount: number;
+    rejectedCount: number;
+    deadLetteredCount: number;
+  };
+  recentWebhookIssues: AdminWebhookIssueSummary[];
+  outbox: {
+    pendingCount: number;
+    processingCount: number;
+    deadLetteredCount: number;
+    staleLeaseCount: number;
+    processedLast24hCount?: number;
+  };
+  recentDeadLetterEvents: Array<{
+    id: string;
+    aggregateType: string;
+    aggregateId: string;
+    eventType: string;
+    attempts: number;
+    lastError: string | null;
+    deadLetteredAt: string | null;
+  }>;
+  reconciliation: {
+    lastSuccessfulAt: string | null;
+    lastDurationMs: number | null;
+  };
+  metrics: Record<string, number>;
+}
+
+export interface AdminPaymentReconciliationSummary {
+  executedAt: string;
+  durationMs: number;
+  skipped?: boolean;
+  skipReason?: "already_running" | "database_not_configured";
+  scannedStuckPayments: number;
+  reconciledPaymentsCaptured: number;
+  reconciledPaymentsFailed: number;
+  retriedPayments: number;
+  deadLetteredPayments: number;
+  unsupportedPayments: number;
+  scannedStuckRefunds: number;
+  requeuedStuckRefunds: number;
+  reconciledRefundsSucceeded: number;
+  reconciledRefundsFailed: number;
+  retriedRefunds: number;
+  deadLetteredRefunds: number;
+  unsupportedRefunds: number;
+  processedPaymentOutbox: number;
+  processedRefundOutbox: number;
+  recoveredWebhooks: number;
+  rejectedWebhooks: number;
+  deadLetteredWebhooks: number;
+  providerErrors: number;
+  staleLeases: number;
+  phaseErrors: string[];
+}
+
+export interface AdminWebhookReplayResult {
+  replayed: boolean;
+  webhookEventId: string;
+  webhookStatus: string;
+  processingOutcome: string | null;
+  paymentId?: string;
+  refundId?: string;
+  outboxEventId: string;
+}

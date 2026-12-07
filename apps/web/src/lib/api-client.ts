@@ -1,4 +1,4 @@
-import { resolveApiRequestUrl } from "./env";
+import { isApiConfigurationError, resolveApiRequestUrl } from "./env";
 import type {
   ApiEnvelope,
   ApiErrorDetail,
@@ -157,7 +157,7 @@ async function performRequest<TResponse>(
       status: 0,
       code: "NETWORK_ERROR",
       message:
-        "Unable to reach the StoreSide API server. Confirm the backend is running.",
+        "Unable to connect to StoreSide services right now. Please try again in a moment.",
     });
   }
 
@@ -249,10 +249,30 @@ export const apiClient = {
     requestData<T>("DELETE", path, options),
 };
 
+const loggedConfigErrors = new Set<string>();
+
+function logConfigErrorOnce(message: string): void {
+  if (loggedConfigErrors.has(message)) {
+    return;
+  }
+  loggedConfigErrors.add(message);
+  if (typeof console !== "undefined") {
+    console.error("[StoreSide Configuration]", message);
+  }
+}
+
+/**
+ * Returns a customer-safe error message for public storefront and shopper UI surfaces.
+ * Technical environment configuration details are logged to diagnostics rather than shown to shoppers.
+ */
 export function getApiErrorMessage(
   error: unknown,
   fallback = "Something went wrong. Please try again."
 ): string {
+  if (isApiConfigurationError(error)) {
+    logConfigErrorOnce(error.adminMessage);
+    return error.customerMessage;
+  }
   if (error instanceof ApiClientError) {
     if (error.details && error.details.length > 0) {
       return error.details.map((d) => `${d.field}: ${d.issue}`).join(" · ");
@@ -263,4 +283,18 @@ export function getApiErrorMessage(
     return error.message;
   }
   return fallback;
+}
+
+/**
+ * Returns detailed actionable diagnostics (including missing Vercel/API env guidance)
+ * intended for Merchant Dashboard and Platform Admin operators.
+ */
+export function getAdminApiErrorMessage(
+  error: unknown,
+  fallback = "Unable to complete admin request. Please try again."
+): string {
+  if (isApiConfigurationError(error)) {
+    return error.adminMessage;
+  }
+  return getApiErrorMessage(error, fallback);
 }

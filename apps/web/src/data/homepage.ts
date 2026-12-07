@@ -27,10 +27,10 @@ import type {
 } from "@/types/catalog";
 
 export const DEMO_ANNOUNCEMENT = {
-  badge: "Prototype Preview",
-  text: "Plastic-free parcels across 340+ independent stores · Zero platform fees for new makers for 60 days",
-  ctaLabel: "Explore Eco Pledge",
-  ctaHref: "/#sustainability",
+  badge: "Independent Makers",
+  text: "Plastic-free parcels across curated independent stores · Thoughtfully crafted small-batch goods",
+  ctaLabel: "Explore Maker Stores",
+  ctaHref: "/stores",
 } as const;
 
 export const NAV_LINKS = [
@@ -247,7 +247,7 @@ export const FOOTER_COLUMNS: readonly FooterColumn[] = [
   {
     heading: "Independent Sellers",
     links: [
-      { label: "Explore Maker Stores", href: "/#sellers" },
+      { label: "Explore Maker Stores", href: "/stores" },
       { label: "Open Your Storefront", href: "/#newsletter" },
       { label: "Trending Collections", href: "/#collections" },
       { label: "Transparent Pricing", href: "/#sustainability" },
