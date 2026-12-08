@@ -117,7 +117,10 @@ export class OutboxService {
     if (coalescesReconcileSingleton) {
       if (typeof rawTx.$queryRaw === 'function') {
         const lockKey = `${input.aggregateType}:${input.eventType}:${input.aggregateId}`;
-        await rawTx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+        await rawTx.$queryRaw<Array<{ locked: number }>>`
+          SELECT 1 AS locked
+          FROM (SELECT pg_advisory_xact_lock(hashtext(${lockKey}))) AS advisory_lock
+        `;
       }
       const existingReconcile = await tx.outboxEvent.findFirst({
         where: {
