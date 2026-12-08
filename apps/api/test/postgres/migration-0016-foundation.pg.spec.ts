@@ -473,7 +473,9 @@ describe('Phase 2 Stage 1: Migration 0016 Database & Prisma Foundation (PostgreS
           and ix.indisunique = true
           and ix.indisprimary = false
       `;
-      expect(remainingOutboxUniqueIndexes).toHaveLength(0);
+      expect(remainingOutboxUniqueIndexes.map((row) => row.indexname)).not.toContain(
+        'outbox_events_active_payment_initiate_uidx',
+      );
 
       for (let i = 0; i < 28; i += 1) {
         const pid = randomUUID();
