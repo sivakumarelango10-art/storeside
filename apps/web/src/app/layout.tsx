@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Suspense, type ReactNode } from "react";
-import { Fraunces, Geist_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import { AuthProvider } from "@/components/providers/auth-provider";
 import { StorefrontProvider } from "@/components/providers/storefront-provider";
 import { AnnouncementBar } from "@/components/layout/announcement-bar";
@@ -9,21 +9,55 @@ import { SiteFooter } from "@/components/layout/site-footer";
 import { getSiteMetadataBase } from "@/lib/seo";
 import "./globals.css";
 
-const plusJakartaSans = Plus_Jakarta_Sans({
+// Locally bundled SIL Open Font License (OFL-1.1) variable fonts — see ./fonts/LICENSE-*.txt.
+const plusJakartaSans = localFont({
+  src: [
+    {
+      path: "./fonts/plus-jakarta-sans-latin-wght-normal.woff2",
+      weight: "200 800",
+      style: "normal",
+    },
+    {
+      path: "./fonts/plus-jakarta-sans-latin-wght-italic.woff2",
+      weight: "200 800",
+      style: "italic",
+    },
+  ],
   variable: "--font-jakarta",
-  subsets: ["latin"],
   display: "swap",
 });
 
-const fraunces = Fraunces({
+const fraunces = localFont({
+  src: [
+    {
+      path: "./fonts/fraunces-latin-wght-normal.woff2",
+      weight: "100 900",
+      style: "normal",
+    },
+    {
+      path: "./fonts/fraunces-latin-wght-italic.woff2",
+      weight: "100 900",
+      style: "italic",
+    },
+  ],
   variable: "--font-fraunces",
-  subsets: ["latin"],
   display: "swap",
 });
 
-const geistMono = Geist_Mono({
+const geistMono = localFont({
+  src: [
+    {
+      path: "./fonts/geist-mono-latin-wght-normal.woff2",
+      weight: "100 900",
+      style: "normal",
+    },
+    {
+      path: "./fonts/geist-mono-latin-wght-italic.woff2",
+      weight: "100 900",
+      style: "italic",
+    },
+  ],
   variable: "--font-geist-mono",
-  subsets: ["latin"],
   display: "swap",
 });
 
